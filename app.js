@@ -33,7 +33,7 @@ function safeRemoveStorage(key) {
 
     const STATE = {
       token: safeGetStorage('ktx_ct01_token'),
-      loginAuthMode: 'PASSWORD',
+      loginAuthMode: 'GMAIL_OTP',
       otpEmailPending: '',
       otpResendTimerId: null,
       otpCooldownLeft: 0,
@@ -268,7 +268,9 @@ function safeRemoveStorage(key) {
       if (initParams.email) {
         document.getElementById('otpEmailInput').value = initParams.email;
       }
-      if (initParams.auth === 'otp' || (initParams.email && !initParams.u)) {
+      if (initParams.u && !initParams.email && initParams.auth !== 'otp') {
+        switchLoginAuthMode('PASSWORD');
+      } else {
         switchLoginAuthMode('GMAIL_OTP');
       }
       if (initParams.regId) {
@@ -748,7 +750,7 @@ function safeRemoveStorage(key) {
       const email = document.getElementById('otpEmailInput').value.trim();
       const optCccd = document.getElementById('otpOptionalCccdInput').value.trim();
       if (!email) {
-        errEl.textContent = 'Vui lòng nhập địa chỉ Gmail / Email sinh viên của bạn.';
+        errEl.textContent = 'Vui lòng nhập địa chỉ Gmail của sinh viên.';
         errEl.classList.remove('hidden');
         return;
       }
@@ -3167,7 +3169,7 @@ function safeRemoveStorage(key) {
           'Giới tính': 'Nữ',
           'Số định danh cá nhân': '054305000870',
           'Số điện thoại': '0912345678',
-          'Email': 'chi.nht@student.hcmue.edu.vn',
+          'Email': 'chi.nht@gmail.com',
           'Phòng': 'A101'
         }
       ];
@@ -3588,10 +3590,10 @@ function safeRemoveStorage(key) {
             { Username: '080205001568', pwd: '080205001568', FullName: 'Trần Minh Khôi', Role: 'STUDENT', StudentId: 'SV_002', Status: 'ACTIVE', LastLogin: '' }
           ],
           students: [
-            { StudentId: 'SV_001', FullName: 'Nguyễn Hồ Thảo Chi', Dob: '28/02/2005', Gender: 'Nữ', Cccd: '', ColK_RawCccd: 54305000870, Phone: '0912345678', Email: 'chi.nht@student.hcmue.edu.vn', Room: 'A101', Note: '' },
-            { StudentId: 'SV_002', FullName: 'Trần Minh Khôi', Dob: '14/09/2005', Gender: 'Nam', Cccd: '', ColK_RawCccd: 80205001568, Phone: '0987654321', Email: 'khoi.tm@student.hcmue.edu.vn', Room: 'B204', Note: '' },
-            { StudentId: 'SV_003', FullName: 'Lê Ngọc Phương Anh', Dob: '05/01/2006', Gender: 'Nữ', Cccd: '79306004321', ColK_RawCccd: 79306004321, Phone: '0903112233', Email: 'anh.lnp@student.hcmue.edu.vn', Room: 'A102', Note: '' },
-            { StudentId: 'SV_004', FullName: 'Phạm Quốc Bảo', Dob: '19/11/2005', Gender: 'Nam', Cccd: '', ColK_RawCccd: 1205009876, Phone: '0938123456', Email: 'bao.pq@student.hcmue.edu.vn', Room: 'B105', Note: 'Đồng bộ từ Cột K thiếu 2 số 0 đầu' }
+            { StudentId: 'SV_001', FullName: 'Nguyễn Hồ Thảo Chi', Dob: '28/02/2005', Gender: 'Nữ', Cccd: '', ColK_RawCccd: 54305000870, Phone: '0912345678', Email: 'chi.nht@gmail.com', Room: 'A101', Note: '' },
+            { StudentId: 'SV_002', FullName: 'Trần Minh Khôi', Dob: '14/09/2005', Gender: 'Nam', Cccd: '', ColK_RawCccd: 80205001568, Phone: '0987654321', Email: 'khoi.tm@gmail.com', Room: 'B204', Note: '' },
+            { StudentId: 'SV_003', FullName: 'Lê Ngọc Phương Anh', Dob: '05/01/2006', Gender: 'Nữ', Cccd: '79306004321', ColK_RawCccd: 79306004321, Phone: '0903112233', Email: 'anh.lnp@gmail.com', Room: 'A102', Note: '' },
+            { StudentId: 'SV_004', FullName: 'Phạm Quốc Bảo', Dob: '19/11/2005', Gender: 'Nam', Cccd: '', ColK_RawCccd: 1205009876, Phone: '0938123456', Email: 'bao.pq@gmail.com', Room: 'B105', Note: 'Đồng bộ từ Cột K thiếu 2 số 0 đầu' }
           ],
           batches: [
             { BatchId: 'DOT_261203_101', BatchName: 'Đợt đăng ký tạm trú Học kỳ I năm học 2026 - 2027', CreatedBy: 'admin', CreatedAt: '03/12/2026 07:15:00', Status: 'OPEN', WordUrl: '', PdfZipUrl: '', PdfFolderUrl: '' }
@@ -3600,7 +3602,7 @@ function safeRemoveStorage(key) {
             {
               RegId: 'HS_261203_001', BatchId: 'DOT_261203_101', StudentId: 'SV_001',
               FullName: 'Nguyễn Hồ Thảo Chi', Dob: '28/02/2005', Gender: 'Nữ', Cccd: '054305000870',
-              Phone: '0912345678', Email: 'chi.nht@student.hcmue.edu.vn', Status: 'CHO_KY',
+              Phone: '0912345678', Email: 'chi.nht@gmail.com', Status: 'CHO_KY',
               SignatureDataUrl: '', SignedAt: '', SubmittedAt: '', CheckedBy: '', CheckedAt: '',
               StaffNote: '', PdfUrl: '', InviteSentAt: '03/12/2026 07:15:05', LastMailType: 'INVITE_SIGN',
               SignToken: 'eyJyIjoiSFNfMjYxMjAzXzAwMSIsImMiOiIwNTQzMDUwMDA4NzAifQ.HMAC_DEMO_001'
@@ -3608,7 +3610,7 @@ function safeRemoveStorage(key) {
             {
               RegId: 'HS_261203_002', BatchId: 'DOT_261203_101', StudentId: 'SV_002',
               FullName: 'Trần Minh Khôi', Dob: '14/09/2005', Gender: 'Nam', Cccd: '080205001568',
-              Phone: '0987654321', Email: 'khoi.tm@student.hcmue.edu.vn', Status: 'DA_GUI',
+              Phone: '0987654321', Email: 'khoi.tm@gmail.com', Status: 'DA_GUI',
               SignatureDataUrl: stuSig, SignedAt: '03/12/2026 07:25:00', SubmittedAt: '03/12/2026 07:25:00',
               CheckedBy: '', CheckedAt: '', StaffNote: '', PdfUrl: '', InviteSentAt: '03/12/2026 07:15:05',
               LastMailType: 'INVITE_SIGN', SignToken: 'eyJyIjoiSFNfMjYxMjAzXzAwMiIsImMiOiIwODAyMDUwMDE1NjgifQ.HMAC_DEMO_002'
@@ -3616,7 +3618,7 @@ function safeRemoveStorage(key) {
             {
               RegId: 'HS_261203_003', BatchId: 'DOT_261203_101', StudentId: 'SV_003',
               FullName: 'Lê Ngọc Phương Anh', Dob: '05/01/2006', Gender: 'Nữ', Cccd: '079306004321',
-              Phone: '0903112233', Email: 'anh.lnp@student.hcmue.edu.vn', Status: 'DU_HO_SO',
+              Phone: '0903112233', Email: 'anh.lnp@gmail.com', Status: 'DU_HO_SO',
               SignatureDataUrl: stuSig, SignedAt: '03/12/2026 07:20:00', SubmittedAt: '03/12/2026 07:20:00',
               CheckedBy: 'chuyenvien', CheckedAt: '03/12/2026 07:35:00', StaffNote: '', PdfUrl: '',
               InviteSentAt: '03/12/2026 07:15:05', LastMailType: 'CHECKED_OK',
@@ -3650,7 +3652,7 @@ function safeRemoveStorage(key) {
           const emailLower = String(args[0] || '').trim().toLowerCase();
           const st = db.students.find(s => String(s.Email || '').trim().toLowerCase() === emailLower);
           if (!st) {
-            throw new Error(`Địa chỉ email "${emailLower}" chưa có trong danh sách sinh viên KTX. (Trong bản Demo, hãy thử: chi.nht@student.hcmue.edu.vn)`);
+            throw new Error(`Địa chỉ email "${emailLower}" chưa có trong danh sách sinh viên KTX. (Trong bản Demo, hãy thử: chi.nht@gmail.com)`);
           }
           const demoOtp = '686868';
           db.pendingOtps = db.pendingOtps || {};
@@ -4169,6 +4171,7 @@ function safeRemoveStorage(key) {
     })();
 
     function quickDemoLogin(u, p) {
+      switchLoginAuthMode('PASSWORD');
       document.getElementById('loginUsername').value = u;
       document.getElementById('loginPassword').value = p;
       document.getElementById('loginForm').dispatchEvent(new Event('submit'));
@@ -4180,7 +4183,7 @@ function safeRemoveStorage(key) {
 
     async function quickDemoGmailOtpLogin() {
       switchLoginAuthMode('GMAIL_OTP');
-      document.getElementById('otpEmailInput').value = 'chi.nht@student.hcmue.edu.vn';
+      document.getElementById('otpEmailInput').value = 'chi.nht@gmail.com';
       await requestStudentOtpCode(false);
       fillOtpBoxesFromString('686868');
     }

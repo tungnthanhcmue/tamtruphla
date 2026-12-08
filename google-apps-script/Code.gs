@@ -93,7 +93,8 @@ function onEdit(e) {
     const cStart = e.range.getColumn();
     const cEnd = cStart + e.range.getNumColumns() - 1;
     if ((cStart <= 11 && cEnd >= 11) || (cStart <= 5 && cEnd >= 5)) {
-      syncStudentsCccdColKToColE_({ fromSimpleTrigger: true, quiet: true });
+      try { CacheService.getScriptCache().remove('CCCD_SYNC_RECENT_V1'); } catch (ce) {}
+      syncStudentsCccdColKToColE_({ fromSimpleTrigger: true, quiet: true, bypassThrottle: true });
     }
   } catch (err) {}
 }
@@ -127,6 +128,37 @@ function menuSyncSavedSignaturesVault() {
   return msg;
 }
 
+var __REQ_MEMO__ = {
+  ts: 0,
+  ss: null,
+  configMap: null,
+  hmacSecret: '',
+  subFolders: {},
+  sigBlobByFileId: {},
+  headSigDims: null
+};
+
+function resetRequestMemo_() {
+  __REQ_MEMO__.ts = Date.now();
+  __REQ_MEMO__.configMap = null;
+  __REQ_MEMO__.hmacSecret = '';
+}
+
+function getActiveSsFast_() {
+  if (!__REQ_MEMO__.ss) {
+    __REQ_MEMO__.ss = SpreadsheetApp.getActiveSpreadsheet();
+  }
+  return __REQ_MEMO__.ss;
+}
+
+function invalidateConfigMemo_() {
+  __REQ_MEMO__.configMap = null;
+  __REQ_MEMO__.hmacSecret = '';
+  try {
+    CacheService.getScriptCache().remove('HEAD_SIG_DATA_URL_CACHE_V1');
+  } catch (e) {}
+}
+
 function jsonRpcOutput_(obj) {
   return ContentService
     .createTextOutput(JSON.stringify(obj))
@@ -138,6 +170,7 @@ function jsonRpcOutput_(obj) {
  * phục vụ Frontend tách 3 file (index.html, style.css, app.js) chạy trên GitHub & Cloudflare Pages.
  */
 function doPost(e) {
+  resetRequestMemo_();
   try {
     ensureSystemInitialized_();
     const rawBody = (e && e.postData && e.postData.contents) ? String(e.postData.contents) : '';
@@ -448,15 +481,26 @@ function authorizeAdminPermissionsOnce() {
 }
 
 function ensureSystemInitialized_() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let cache = null;
+  try {
+    cache = CacheService.getScriptCache();
+    if (cache && cache.get('SYS_SCHEMA_READY_V3') === '1') {
+      return;
+    }
+  } catch (e) {}
+
+  const ss = getActiveSsFast_();
   const regSheet = ss.getSheetByName(SHEETS.REGISTRATIONS);
   if (!ss.getSheetByName(SHEETS.USERS) || !regSheet || regSheet.getLastColumn() < 26) {
     setupSystem();
   } else {
     try {
       ensureSavedSignaturesSheet_(ss);
-      syncStudentsCccdColKToColE_({ quiet: true });
+      syncStudentsCccdColKToColE_({ quiet: true, throttleSec: 90 });
     } catch (e) {}
+  }
+  if (cache) {
+    try { cache.put('SYS_SCHEMA_READY_V3', '1', 1800); } catch (e) {}
   }
 }
 
@@ -487,20 +531,26 @@ function fromBase64UrlToString_(b64Url) {
 }
 
 function getHmacSecret_() {
+  if (__REQ_MEMO__.hmacSecret && (Date.now() - __REQ_MEMO__.ts < 1500)) {
+    return __REQ_MEMO__.hmacSecret;
+  }
   const cfg = getConfigMap_();
   if (cfg.SIGN_HMAC_SECRET && cfg.SIGN_HMAC_SECRET.length >= 16) {
+    __REQ_MEMO__.hmacSecret = cfg.SIGN_HMAC_SECRET;
     return cfg.SIGN_HMAC_SECRET;
   }
   const secret = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
   upsertConfigKey_('SIGN_HMAC_SECRET', secret, 'Khóa bí mật HMAC-SHA256');
+  __REQ_MEMO__.hmacSecret = secret;
   return secret;
 }
 
 /**
- * Sinh token ký trực tiếp mã hóa xác thực HMAC-SHA256 không cần đăng nhập.
+ * Sinh token ký trực tiếp mã hóa xác thực HMAC-SHA256 không cần đăng nhập (dùng chung cfg & secret đã memoize).
  */
-function generateEncryptedSignToken_(regId, studentId, cccd) {
-  const cfg = getConfigMap_();
+function generateEncryptedSignToken_(regId, studentId, cccd, optCfg, optSecret) {
+  const cfg = optCfg || getConfigMap_();
+  const secret = optSecret || getHmacSecret_();
   const expDays = Math.max(1, parseInt(cfg.SIGN_TOKEN_EXP_DAYS || '30', 10) || 30);
   const nowSec = Math.floor(Date.now() / 1000);
   const payloadObj = {
@@ -511,7 +561,7 @@ function generateEncryptedSignToken_(regId, studentId, cccd) {
     exp: nowSec + expDays * 86400
   };
   const payloadB64 = toBase64Url_(JSON.stringify(payloadObj));
-  const sigBytes = Utilities.computeHmacSha256Signature(payloadB64, getHmacSecret_(), Utilities.Charset.UTF_8);
+  const sigBytes = Utilities.computeHmacSha256Signature(payloadB64, secret, Utilities.Charset.UTF_8);
   const sigB64 = toBase64Url_(sigBytes);
   return payloadB64 + '.' + sigB64;
 }
@@ -596,11 +646,15 @@ function apiLogin(username, password) {
       sh.getRange(i + 1, 8).setValue(formatDateTime_(new Date()));
       logAction_(session, 'LOGIN', rowUser, 'Đăng nhập hệ thống');
 
+      let bootstrap = null;
+      try { bootstrap = buildFastLoginBootstrap_(session); } catch (bootErr) {}
+
       return {
         ok: true,
         token: token,
         user: session,
-        config: getPublicConfig_(session.role)
+        config: getPublicConfig_(session.role),
+        bootstrap: bootstrap
       };
     }
   }
@@ -637,12 +691,22 @@ function maskEmailAddress_(email) {
 }
 
 function findStudentByEmailForOtp_(emailLower, optionalCccd) {
-  syncStudentsCccdColKToColE_({ quiet: true });
+  syncStudentsCccdColKToColE_({ quiet: true, throttleSec: 60 });
   const targetCccd = optionalCccd ? padCccd12_(optionalCccd) : '';
-  const allStudents = readAllObjects_(SHEETS.STUDENTS);
+  let allStudents = readAllObjects_(SHEETS.STUDENTS);
   let matches = allStudents.filter(function (s) {
     return String(s.Email || '').trim().toLowerCase() === emailLower;
   });
+  if (matches.length === 0) {
+    // Nếu vừa mới nhập vào Sheet mà đang trong cửa sổ throttle thì quét đồng bộ tức thì 1 lần
+    const forced = syncStudentsCccdColKToColE_({ quiet: true, bypassThrottle: true });
+    if (forced && forced.updatedColE > 0) {
+      allStudents = readAllObjects_(SHEETS.STUDENTS);
+      matches = allStudents.filter(function (s) {
+        return String(s.Email || '').trim().toLowerCase() === emailLower;
+      });
+    }
+  }
 
   // Dự phòng: nếu sinh viên mới điền/cập nhật Gmail trên phiếu Registrations thì đối chiếu luôn
   if (matches.length === 0) {
@@ -845,19 +909,30 @@ function apiVerifyStudentEmailOtp(rawEmail, rawOtpCode, optionalCccd) {
   cache.remove(cacheKey);
   cache.remove(latestEmailKey);
 
-  // Đảm bảo tài khoản sinh viên đã được đồng bộ trong sheet Users & ghi nhận thời điểm đăng nhập
-  syncSingleStudentAccount_(rec.studentId, rec.fullName, rec.cccd);
+  // Gộp kiểm tra/khởi tạo tài khoản SV và cập nhật LastLogin trong 1 lần đọc sheet Users duy nhất
   try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const ss = getActiveSsFast_();
     const uSh = ss.getSheetByName(SHEETS.USERS);
-    const uRows = uSh.getDataRange().getValues();
-    for (let i = 1; i < uRows.length; i++) {
-      if (padCccd12_(uRows[i][0]) === rec.cccd) {
-        if (String(uRows[i][5]).toUpperCase() !== 'ACTIVE') {
-          throw new Error('Tài khoản sinh viên hiện đang tạm khóa.');
+    if (uSh) {
+      const uRows = uSh.getDataRange().getValues();
+      const nowLoginStr = formatDateTime_(new Date());
+      let foundUserRow = -1;
+      for (let i = 1; i < uRows.length; i++) {
+        if (padCccd12_(uRows[i][0]) === rec.cccd || (rec.studentId && String(uRows[i][4] || '') === rec.studentId)) {
+          if (String(uRows[i][5]).toUpperCase() !== 'ACTIVE') {
+            throw new Error('Tài khoản sinh viên hiện đang tạm khóa.');
+          }
+          foundUserRow = i + 1;
+          uSh.getRange(foundUserRow, 8).setValue(nowLoginStr);
+          break;
         }
-        uSh.getRange(i + 1, 8).setValue(formatDateTime_(new Date()));
-        break;
+      }
+      if (foundUserRow === -1 && rec.cccd) {
+        const nextURow = uSh.getLastRow() + 1;
+        uSh.getRange(nextURow, 1).setNumberFormat('@');
+        uSh.getRange(nextURow, 1, 1, 8).setValues([[
+          rec.cccd, sha256_(rec.cccd), rec.fullName, ROLES.STUDENT, rec.studentId || '', 'ACTIVE', nowLoginStr, nowLoginStr
+        ]]);
       }
     }
   } catch (uErr) {
@@ -875,11 +950,15 @@ function apiVerifyStudentEmailOtp(rawEmail, rawOtpCode, optionalCccd) {
 
   logAction_(session, 'LOGIN_GMAIL_OTP', emailLower, 'Sinh viên xác thực 6 số OTP qua Gmail thành công');
 
+  let bootstrap = null;
+  try { bootstrap = buildFastLoginBootstrap_(session); } catch (bootErr) {}
+
   return {
     ok: true,
     token: token,
     user: session,
     config: getPublicConfig_(ROLES.STUDENT),
+    bootstrap: bootstrap,
     message: 'Xác thực OTP thành công! Chào mừng sinh viên ' + rec.fullName + '.'
   };
 }
@@ -918,10 +997,103 @@ function sendStudentLoginOtpEmail_(info) {
   });
 }
 
+function buildFastLoginBootstrap_(session) {
+  if (!session) return null;
+  if (session.role === ROLES.STUDENT) {
+    return buildStudentPortalDataInternal_(session, true);
+  }
+  if (session.role === ROLES.ADMIN || session.role === ROLES.STAFF) {
+    return buildStaffBootstrapDataInternal_();
+  }
+  return null;
+}
+
+function buildStaffBootstrapDataInternal_() {
+  const batches = readAllObjects_(SHEETS.BATCHES);
+  const regs = readAllObjects_(SHEETS.REGISTRATIONS);
+  const savedVault = getSavedSignaturesMap_(true);
+  const cfg = getConfigMap_();
+  const secret = getHmacSecret_();
+  const baseUrl = getEffectiveWebAppUrl_(cfg);
+  const sep = baseUrl ? (baseUrl.indexOf('?') === -1 ? '?' : '&') : '';
+
+  const statsMap = {};
+  const batchNameMap = {};
+  batches.forEach(function (b) {
+    batchNameMap[b.BatchId] = b.BatchName;
+    statsMap[b.BatchId] = { total: 0, choKy: 0, daGui: 0, thuHoi: 0, boSung: 0, duHoSo: 0, daDangKy: 0 };
+  });
+
+  const regList = new Array(regs.length);
+  for (let i = 0; i < regs.length; i++) {
+    const r = regs[i];
+    const st = statsMap[r.BatchId];
+    if (st) {
+      st.total++;
+      if (r.Status === REG_STATUS.CHO_KY) st.choKy++;
+      else if (r.Status === REG_STATUS.DA_GUI) st.daGui++;
+      else if (r.Status === REG_STATUS.THU_HOI) st.thuHoi++;
+      else if (r.Status === REG_STATUS.YEU_CAU_BO_SUNG) st.boSung++;
+      else if (r.Status === REG_STATUS.DU_HO_SO) st.duHoSo++;
+      else if (r.Status === REG_STATUS.DA_DANG_KY) st.daDangKy++;
+    }
+    const cleanCccd = normalizeCccd_(r.Cccd);
+    const sToken = r.SignToken || generateEncryptedSignToken_(r.RegId, r.StudentId, cleanCccd, cfg, secret);
+    const savedEntry = savedVault.byCccd[cleanCccd] || savedVault.byStudentId[r.StudentId] || null;
+    const hasSavedSig = Boolean(savedEntry && (savedEntry.SignatureFileId || savedEntry.SignatureDataUrl));
+
+    regList[regs.length - 1 - i] = {
+      RegId: r.RegId,
+      BatchId: r.BatchId,
+      BatchName: batchNameMap[r.BatchId] || r.BatchId,
+      StudentId: r.StudentId,
+      FullName: r.FullName,
+      Dob: formatDobString_(r.Dob),
+      Gender: r.Gender,
+      Cccd: cleanCccd,
+      Phone: normalizePhone_(r.Phone),
+      Email: r.Email,
+      Status: r.Status,
+      HasSignature: Boolean(r.SignatureFileId || r.SignatureDataUrl),
+      SignatureDataUrl: r.SignatureDataUrl || '',
+      HasSavedSignature: hasSavedSig,
+      SavedSignatureDataUrl: savedEntry ? (savedEntry.SignatureDataUrl || '') : '',
+      SavedSignatureAt: savedEntry ? (savedEntry.UpdatedAt || '') : '',
+      SignedAt: r.SignedAt,
+      SubmittedAt: r.SubmittedAt,
+      RecalledAt: r.RecalledAt,
+      CheckedBy: r.CheckedBy,
+      CheckedAt: r.CheckedAt,
+      StaffNote: r.StaffNote,
+      PdfUrl: r.PdfUrl,
+      UpdatedAt: r.UpdatedAt,
+      InviteSentAt: r.InviteSentAt || '',
+      RegisteredBy: r.RegisteredBy || '',
+      RegisteredAt: r.RegisteredAt || '',
+      LastMailType: r.LastMailType || '',
+      DirectSignUrl: baseUrl ? (baseUrl + sep + 'mode=direct_sign&signToken=' + encodeURIComponent(sToken)) : ''
+    };
+  }
+
+  const batchList = batches.map(function (b) {
+    return Object.assign({}, b, {
+      Stats: statsMap[b.BatchId] || { total: 0, choKy: 0, daGui: 0, thuHoi: 0, boSung: 0, duHoSo: 0, daDangKy: 0 }
+    });
+  }).reverse();
+
+  return {
+    role: 'STAFF_OR_ADMIN',
+    batches: batchList,
+    registrations: regList
+  };
+}
+
 function apiGetSession(token) {
   const session = getSession_(token);
   if (!session) return { ok: false };
-  return { ok: true, user: session, config: getPublicConfig_(session.role) };
+  let bootstrap = null;
+  try { bootstrap = buildFastLoginBootstrap_(session); } catch (bootErr) {}
+  return { ok: true, user: session, config: getPublicConfig_(session.role), bootstrap: bootstrap };
 }
 
 function apiLogout(token) {
@@ -1016,7 +1188,12 @@ function requireAuth_(token, allowedRoles) {
   if (allowedRoles && allowedRoles.indexOf(session.role) === -1) {
     throw new Error('Bạn không có quyền thực hiện chức năng này.');
   }
-  CacheService.getScriptCache().put('SESSION_' + token, JSON.stringify(session), SESSION_TTL_SECONDS);
+  // Tránh gọi CacheService.put thừa cho token ký HMAC SES. đã có hạn 7 ngày
+  if (String(token || '').indexOf('SES.') !== 0) {
+    try {
+      CacheService.getScriptCache().put('SESSION_' + token, JSON.stringify(session), SESSION_TTL_SECONDS);
+    } catch (e) {}
+  }
   return session;
 }
 
@@ -1149,38 +1326,16 @@ function apiSubmitDirectSignature(payload) {
       const sigFolder = getOrCreateSubFolder_(getRootFolder_(), 'ChuKy_SinhVien');
 
       const oldFileId = String(rows[i][10] || '').trim();
-      if (oldFileId) {
+      if (oldFileId && !isDriveFileSharedWithOtherReg_(rows, i, oldFileId)) {
         try { DriveApp.getFileById(oldFileId).setTrashed(true); } catch (e) {}
       }
       const savedFile = sigFolder.createFile(blob);
+      const savedFileId = savedFile.getId();
       const storedDataUrl = signatureBase64.length <= 45000 ? signatureBase64 : '';
 
-      sh.getRange(i + 1, 10, 1, 5).setValues([[
-        REG_STATUS.DA_GUI,
-        savedFile.getId(),
-        storedDataUrl,
-        now,
-        now
-      ]]);
-      sh.getRange(i + 1, 18).setValue('');
-      sh.getRange(i + 1, 21).setValue(now);
-
-      const saveForFuture = p.saveForFuture !== undefined ? Boolean(p.saveForFuture) : true;
-      if (saveForFuture) {
-        try {
-          upsertStudentSavedSignature_({
-            cccd: rCccd,
-            studentId: String(rows[i][2]),
-            fullName: String(rows[i][3]),
-            signatureBase64: signatureBase64,
-            source: 'DIRECT_SIGN',
-            updatedBy: rCccd
-          });
-        } catch (saveVaultErr) {}
-      }
-
-      // Gửi email xác nhận đã ký điện tử thành công cho sinh viên
+      // Gửi email xác nhận đã ký điện tử thành công cho sinh viên (trước khi gộp 1 lệnh setValues duy nhất)
       let mailSent = false;
+      let nextMailType = String(rows[i][25] || '');
       if (finalEmail && finalEmail.indexOf('@') > -1 && String(cfg.AUTO_EMAIL_ON_SIGNED || 'TRUE').toUpperCase() === 'TRUE') {
         try {
           const batches = readAllObjects_(SHEETS.BATCHES);
@@ -1195,9 +1350,45 @@ function apiSubmitDirectSignature(payload) {
             cfg: cfg
           });
           if (mailSent) {
-            sh.getRange(i + 1, 26).setValue('SIGNED_OK');
+            nextMailType = 'SIGNED_OK';
           }
         } catch (mailErr) {}
+      }
+
+      // Gộp toàn bộ cập nhật cột J..Z (10..26) vào đúng 1 lệnh setValues duy nhất
+      sh.getRange(i + 1, 10, 1, 17).setValues([[
+        REG_STATUS.DA_GUI,
+        savedFileId,
+        storedDataUrl,
+        now,
+        now,
+        rows[i][14] || '',
+        rows[i][15] || '',
+        rows[i][16] || '',
+        '',
+        rows[i][18] || '',
+        rows[i][19] || '',
+        now,
+        rows[i][21] || '',
+        rows[i][22] || '',
+        rows[i][23] || '',
+        rows[i][24] || '',
+        nextMailType
+      ]]);
+
+      const saveForFuture = p.saveForFuture !== undefined ? Boolean(p.saveForFuture) : true;
+      if (saveForFuture) {
+        try {
+          upsertStudentSavedSignature_({
+            cccd: rCccd,
+            studentId: String(rows[i][2]),
+            fullName: String(rows[i][3]),
+            signatureBase64: signatureBase64,
+            reuseFileId: savedFileId,
+            source: 'DIRECT_SIGN',
+            updatedBy: rCccd
+          });
+        } catch (saveVaultErr) {}
       }
 
       logAction_(
@@ -1642,9 +1833,30 @@ function getStudentsSheet_(ssInput) {
  * 4. Nếu một dòng có Cột K để trống nhưng Cột E đã có sẵn CCCD bị thiếu số 0 ở đầu, tự động bù đủ 12 số tại đúng dòng đó.
  * 5. Đồng bộ lan tỏa CCCD 12 số sang bảng Registrations (Cột G) và Users (tài khoản SV) theo StudentId để toàn hệ thống nhất quán.
  */
+function isDriveFileSharedWithOtherReg_(regRows, currentIdx, fileId) {
+  if (!fileId || !Array.isArray(regRows)) return false;
+  for (let k = 1; k < regRows.length; k++) {
+    if (k !== currentIdx && String(regRows[k][10] || '').trim() === fileId) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function syncStudentsCccdColKToColE_(options) {
   const opts = options || {};
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let cache = null;
+  if (opts.throttleSec && !opts.forceAccountSync && !opts.bypassThrottle) {
+    try {
+      cache = CacheService.getScriptCache();
+      const cachedJson = cache ? cache.get('CCCD_SYNC_RECENT_V1') : null;
+      if (cachedJson) {
+        return JSON.parse(cachedJson);
+      }
+    } catch (e) {}
+  }
+
+  const ss = getActiveSsFast_();
   const sh = getStudentsSheet_(ss);
   const emptyStats = {
     ok: true,
@@ -1659,14 +1871,6 @@ function syncStudentsCccdColKToColE_(options) {
   if (!sh) return emptyStats;
 
   let lock = null;
-  if (!opts.fromSimpleTrigger) {
-    try {
-      lock = LockService.getScriptLock();
-      lock.tryLock(4000);
-    } catch (e) {
-      lock = null;
-    }
-  }
 
   try {
     const lastRow = sh.getLastRow();
@@ -1776,6 +1980,15 @@ function syncStudentsCccdColKToColE_(options) {
       }
     }
 
+    if ((needWriteColE || needWriteColA || opts.forceAccountSync) && !opts.fromSimpleTrigger) {
+      try {
+        lock = LockService.getScriptLock();
+        lock.tryLock(3000);
+      } catch (e) {
+        lock = null;
+      }
+    }
+
     if (needWriteColE) {
       const rangeE = sh.getRange(startRow, 5, numRows, 1);
       // Bắt buộc chuyển định dạng Cột E sang Văn bản thuần '@' trước khi ghi mảng giá trị 12 số
@@ -1799,7 +2012,7 @@ function syncStudentsCccdColKToColE_(options) {
       } catch (propErr) {}
     }
 
-    return {
+    const finalStats = {
       ok: true,
       totalRows: numRows,
       rowsWithColK: rowsWithColK,
@@ -1809,6 +2022,11 @@ function syncStudentsCccdColKToColE_(options) {
       updatedColE: updatedColE,
       newAccounts: newAccounts
     };
+    try {
+      const c = cache || CacheService.getScriptCache();
+      if (c) c.put('CCCD_SYNC_RECENT_V1', JSON.stringify(finalStats), 90);
+    } catch (ce) {}
+    return finalStats;
   } finally {
     if (lock) {
       try { lock.releaseLock(); } catch (e) {}
@@ -1963,7 +2181,7 @@ function enrichStudentsWithSavedSignatures_(studentsList) {
 
 function apiGetStudents(token) {
   requireAuth_(token, [ROLES.ADMIN, ROLES.STAFF]);
-  const cccdSync = syncStudentsCccdColKToColE_({ quiet: true });
+  const cccdSync = syncStudentsCccdColKToColE_({ quiet: true, throttleSec: 60 });
   const list = enrichStudentsWithSavedSignatures_(readAllObjects_(SHEETS.STUDENTS));
   return {
     ok: true,
@@ -2346,8 +2564,9 @@ function apiCreateBatch(token, payload) {
   const batchName = String(payload.batchName || '').trim() || ('Đợt đăng ký tạm trú ' + Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'dd/MM/yyyy HH:mm'));
   const note = String(payload.note || '').trim();
   const sendInviteNow = Boolean(payload.sendInviteEmail);
+  const deferInviteEmails = Boolean(payload.deferInviteEmails);
 
-  syncStudentsCccdColKToColE_({ quiet: true });
+  syncStudentsCccdColKToColE_({ quiet: true, throttleSec: 60 });
   let targetStudents = [];
   const allStudents = readAllObjects_(SHEETS.STUDENTS);
   const studentById = {};
@@ -2445,13 +2664,15 @@ function apiCreateBatch(token, payload) {
   }
   const savedVault = autoApplySavedSig ? getSavedSignaturesMap_() : { byCccd: {}, byStudentId: {} };
 
+  const hmacSecret = getHmacSecret_();
   let sentMailCount = 0;
   let autoAppliedSigCount = 0;
+  const pendingInviteRegIds = [];
 
   const regRows = targetStudents.map(function (s, idx) {
     const regId = generateId_('HS') + '_' + idx;
     const cleanCccd = normalizeCccd_(s.Cccd);
-    const signToken = generateEncryptedSignToken_(regId, s.StudentId, cleanCccd);
+    const signToken = generateEncryptedSignToken_(regId, s.StudentId, cleanCccd, cfg, hmacSecret);
     let inviteSentAt = '';
     let lastMailType = '';
     const stuEmail = String(s.Email || '').trim();
@@ -2480,23 +2701,27 @@ function apiCreateBatch(token, payload) {
       }
       autoAppliedSigCount++;
     } else if (sendInviteNow && baseUrl && stuEmail && stuEmail.indexOf('@') > -1) {
-      try {
-        sendInviteSignEmail_({
-          to: stuEmail,
-          fullName: s.FullName,
-          dob: formatDobString_(s.Dob),
-          cccd: cleanCccd,
-          regId: regId,
-          batchName: batchName,
-          signToken: signToken,
-          baseUrl: baseUrl,
-          cfg: cfg,
-          staffNote: ''
-        });
-        inviteSentAt = now;
-        lastMailType = 'INVITE_SIGN';
-        sentMailCount++;
-      } catch (e) {}
+      if (deferInviteEmails) {
+        pendingInviteRegIds.push(regId);
+      } else {
+        try {
+          sendInviteSignEmail_({
+            to: stuEmail,
+            fullName: s.FullName,
+            dob: formatDobString_(s.Dob),
+            cccd: cleanCccd,
+            regId: regId,
+            batchName: batchName,
+            signToken: signToken,
+            baseUrl: baseUrl,
+            cfg: cfg,
+            staffNote: ''
+          });
+          inviteSentAt = now;
+          lastMailType = 'INVITE_SIGN';
+          sentMailCount++;
+        } catch (e) {}
+      }
     }
 
     return [
@@ -2534,17 +2759,27 @@ function apiCreateBatch(token, payload) {
     message += ' Đã tự động gắn chữ ký lưu sẵn cho ' + autoAppliedSigCount + ' sinh viên.';
   }
   if (sendInviteNow) {
-    message += baseUrl
-      ? (' Đã gửi ' + sentMailCount + ' email mời ký điện tử cho các sinh viên chưa có chữ ký.')
-      : ' (Chưa gửi email tự động do chưa cấu hình URL Web App).';
+    if (!baseUrl) {
+      message += ' (Chưa gửi email tự động do chưa cấu hình URL Web App).';
+    } else if (deferInviteEmails && pendingInviteRegIds.length > 0) {
+      message += ' Đang gửi ' + pendingInviteRegIds.length + ' email mời ký ở chế độ nền...';
+    } else {
+      message += ' Đã gửi ' + sentMailCount + ' email mời ký điện tử cho các sinh viên chưa có chữ ký.';
+    }
   }
+
+  let latestBatches = null;
+  try { latestBatches = apiGetBatches(token).batches; } catch (bErr) {}
 
   return {
     ok: true,
     batchId: batchId,
+    batchName: batchName,
     count: targetStudents.length,
     autoAppliedSigCount: autoAppliedSigCount,
     sentMailCount: sentMailCount,
+    pendingInviteRegIds: pendingInviteRegIds,
+    batches: latestBatches,
     message: message
   };
 }
@@ -2597,13 +2832,14 @@ function apiGetRegistrations(token, filter) {
   }
 
   const cfg = getConfigMap_();
+  const hmacSecret = getHmacSecret_();
   const baseUrl = getEffectiveWebAppUrl_(cfg);
   const sep = baseUrl ? (baseUrl.indexOf('?') === -1 ? '?' : '&') : '';
   const savedVault = getSavedSignaturesMap_();
 
   const list = regs.map(function (r) {
     const cleanCccd = normalizeCccd_(r.Cccd);
-    const sToken = r.SignToken || generateEncryptedSignToken_(r.RegId, r.StudentId, cleanCccd);
+    const sToken = r.SignToken || generateEncryptedSignToken_(r.RegId, r.StudentId, cleanCccd, cfg, hmacSecret);
     const savedEntry = savedVault.byCccd[cleanCccd] || savedVault.byStudentId[r.StudentId] || null;
     const hasSavedSig = Boolean(savedEntry && (savedEntry.SignatureFileId || savedEntry.SignatureDataUrl));
     return {
@@ -2857,34 +3093,30 @@ function apiAdminSignOnBehalf(token, payload) {
       const sigFolder = getOrCreateSubFolder_(getRootFolder_(), 'ChuKy_SinhVien');
 
       const oldFileId = String(rows[i][10] || '').trim();
-      if (oldFileId) {
+      if (oldFileId && !isDriveFileSharedWithOtherReg_(rows, i, oldFileId)) {
         try { DriveApp.getFileById(oldFileId).setTrashed(true); } catch (trashErr) {}
       }
       const savedFile = sigFolder.createFile(blob);
+      const savedFileId = savedFile.getId();
       const storedDataUrl = signatureBase64.length <= 45000 ? signatureBase64 : '';
       const submittedAt = String(rows[i][13] || '').trim() || now;
       const noteToSave = customNote || ('Admin (' + session.username + ') ký thay hồ sơ');
 
-      // Ghi trạng thái + chữ ký vào cột J..N (10..14)
-      sh.getRange(i + 1, 10, 1, 5).setValues([[
-        targetStatus,
-        savedFile.getId(),
-        storedDataUrl,
-        now,
-        submittedAt
-      ]]);
+      let nextChkBy = String(rows[i][15] || '');
+      let nextChkAt = String(rows[i][16] || '');
+      let nextRegBy = String(rows[i][23] || '');
+      let nextRegAt = String(rows[i][24] || '');
+      let nextMailType = String(rows[i][25] || '');
 
       if (targetStatus === REG_STATUS.DU_HO_SO) {
-        sh.getRange(i + 1, 16, 1, 3).setValues([[session.username, now, noteToSave]]);
+        nextChkBy = session.username;
+        nextChkAt = now;
       } else if (targetStatus === REG_STATUS.DA_DANG_KY) {
-        const chkBy = String(rows[i][15] || '').trim() || session.username;
-        const chkAt = String(rows[i][16] || '').trim() || now;
-        sh.getRange(i + 1, 16, 1, 3).setValues([[chkBy, chkAt, noteToSave]]);
-        sh.getRange(i + 1, 24, 1, 2).setValues([[session.username, now]]);
-      } else {
-        sh.getRange(i + 1, 18).setValue(noteToSave);
+        nextChkBy = nextChkBy.trim() || session.username;
+        nextChkAt = nextChkAt.trim() || now;
+        nextRegBy = session.username;
+        nextRegAt = now;
       }
-      sh.getRange(i + 1, 21).setValue(now);
 
       // Tùy chọn gửi email thông báo cho sinh viên
       let mailSent = false;
@@ -2905,7 +3137,7 @@ function apiAdminSignOnBehalf(token, payload) {
               signedAt: now,
               cfg: cfg
             });
-            if (mailSent) sh.getRange(i + 1, 26).setValue('SIGNED_OK');
+            if (mailSent) nextMailType = 'SIGNED_OK';
           } else if (targetStatus === REG_STATUS.DU_HO_SO) {
             mailSent = sendStatusNotificationEmail_({
               type: 'CHECKED_OK',
@@ -2919,7 +3151,7 @@ function apiAdminSignOnBehalf(token, payload) {
               pdfUrl: String(rows[i][19] || ''),
               cfg: cfg
             });
-            if (mailSent) sh.getRange(i + 1, 26).setValue('CHECKED_OK');
+            if (mailSent) nextMailType = 'CHECKED_OK';
           } else if (targetStatus === REG_STATUS.DA_DANG_KY) {
             mailSent = sendStatusNotificationEmail_({
               type: 'REGISTERED_OK',
@@ -2933,10 +3165,31 @@ function apiAdminSignOnBehalf(token, payload) {
               pdfUrl: String(rows[i][19] || ''),
               cfg: cfg
             });
-            if (mailSent) sh.getRange(i + 1, 26).setValue('REGISTERED_OK');
+            if (mailSent) nextMailType = 'REGISTERED_OK';
           }
         } catch (mailErr) {}
       }
+
+      // Gộp toàn bộ cập nhật cột J..Z (10..26) vào đúng 1 lệnh setValues duy nhất
+      sh.getRange(i + 1, 10, 1, 17).setValues([[
+        targetStatus,
+        savedFileId,
+        storedDataUrl,
+        now,
+        submittedAt,
+        rows[i][14] || '',
+        nextChkBy,
+        nextChkAt,
+        noteToSave,
+        rows[i][18] || '',
+        rows[i][19] || '',
+        now,
+        rows[i][21] || '',
+        rows[i][22] || '',
+        nextRegBy,
+        nextRegAt,
+        nextMailType
+      ]]);
 
       const saveForFuture = p.saveForFuture !== undefined ? Boolean(p.saveForFuture) : true;
       if (saveForFuture) {
@@ -2946,6 +3199,7 @@ function apiAdminSignOnBehalf(token, payload) {
             studentId: rowStudentId,
             fullName: fullName,
             signatureBase64: signatureBase64,
+            reuseFileId: savedFileId,
             source: 'ADMIN_PROXY',
             updatedBy: session.username
           });
@@ -2968,8 +3222,20 @@ function apiAdminSignOnBehalf(token, payload) {
       return {
         ok: true,
         regId: regId,
+        studentId: rowStudentId,
+        cccd: rowCccd,
+        phone: finalPhone,
+        email: finalEmail,
         status: targetStatus,
         signedAt: now,
+        submittedAt: submittedAt,
+        checkedBy: nextChkBy,
+        checkedAt: nextChkAt,
+        registeredBy: nextRegBy,
+        registeredAt: nextRegAt,
+        staffNote: noteToSave,
+        lastMailType: nextMailType,
+        savedForFuture: saveForFuture,
         mailSent: mailSent,
         signatureDataUrl: storedDataUrl,
         message: 'Admin đã ký thay hồ sơ CT01 cho sinh viên ' + fullName + ' và chuyển sang "' + (statusTextMap[targetStatus] || targetStatus) + '"' +
@@ -3097,7 +3363,11 @@ function apiMarkBatchRegistered(token, batchId) {
 
 function apiGetStudentPortal(token) {
   const session = requireAuth_(token, [ROLES.STUDENT]);
-  syncStudentsCccdColKToColE_({ quiet: true });
+  return buildStudentPortalDataInternal_(session, false);
+}
+
+function buildStudentPortalDataInternal_(session, fromFastLogin) {
+  syncStudentsCccdColKToColE_({ quiet: true, throttleSec: fromFastLogin ? 120 : 45 });
   const students = readAllObjects_(SHEETS.STUDENTS);
   const student = students.find(function (s) {
     return s.StudentId === session.studentId || normalizeCccd_(s.Cccd) === normalizeCccd_(session.username);
@@ -3236,26 +3506,18 @@ function apiStudentSubmitSignature(token, regId, signatureBase64, saveForFuture)
       const sigFolder = getOrCreateSubFolder_(getRootFolder_(), 'ChuKy_SinhVien');
 
       const oldFileId = String(rows[i][10] || '').trim();
-      if (oldFileId) {
+      if (oldFileId && !isDriveFileSharedWithOtherReg_(rows, i, oldFileId)) {
         try { DriveApp.getFileById(oldFileId).setTrashed(true); } catch (e) {}
       }
       const savedFile = sigFolder.createFile(blob);
+      const savedFileId = savedFile.getId();
       const now = formatDateTime_(new Date());
       const storedDataUrl = signatureBase64.length <= 45000 ? signatureBase64 : '';
-
-      sh.getRange(i + 1, 10, 1, 5).setValues([[
-        REG_STATUS.DA_GUI,
-        savedFile.getId(),
-        storedDataUrl,
-        now,
-        now
-      ]]);
-      sh.getRange(i + 1, 18).setValue('');
-      sh.getRange(i + 1, 21).setValue(now);
 
       const cfg = getConfigMap_();
       const stuEmail = String(rows[i][8] || '').trim();
       let mailSent = false;
+      let nextMailType = String(rows[i][25] || '');
       if (stuEmail && stuEmail.indexOf('@') > -1 && String(cfg.AUTO_EMAIL_ON_SIGNED || 'TRUE').toUpperCase() === 'TRUE') {
         try {
           const batches = readAllObjects_(SHEETS.BATCHES);
@@ -3270,10 +3532,31 @@ function apiStudentSubmitSignature(token, regId, signatureBase64, saveForFuture)
             cfg: cfg
           });
           if (mailSent) {
-            sh.getRange(i + 1, 26).setValue('SIGNED_OK');
+            nextMailType = 'SIGNED_OK';
           }
         } catch (mailErr) {}
       }
+
+      // Gộp toàn bộ cập nhật cột J..Z (10..26) vào đúng 1 lệnh setValues duy nhất
+      sh.getRange(i + 1, 10, 1, 17).setValues([[
+        REG_STATUS.DA_GUI,
+        savedFileId,
+        storedDataUrl,
+        now,
+        now,
+        rows[i][14] || '',
+        rows[i][15] || '',
+        rows[i][16] || '',
+        '',
+        rows[i][18] || '',
+        rows[i][19] || '',
+        now,
+        rows[i][21] || '',
+        rows[i][22] || '',
+        rows[i][23] || '',
+        rows[i][24] || '',
+        nextMailType
+      ]]);
 
       const shouldSaveFuture = saveForFuture !== undefined ? Boolean(saveForFuture) : true;
       if (shouldSaveFuture) {
@@ -3283,6 +3566,7 @@ function apiStudentSubmitSignature(token, regId, signatureBase64, saveForFuture)
             studentId: rowStudentId,
             fullName: String(rows[i][3]),
             signatureBase64: signatureBase64,
+            reuseFileId: savedFileId,
             source: 'STUDENT_PORTAL',
             updatedBy: session.username
           });
@@ -3297,9 +3581,14 @@ function apiStudentSubmitSignature(token, regId, signatureBase64, saveForFuture)
       );
       return {
         ok: true,
+        regId: String(regId),
+        status: REG_STATUS.DA_GUI,
+        signedAt: now,
+        submittedAt: now,
+        signatureDataUrl: storedDataUrl || signatureBase64,
         mailSent: mailSent,
         savedForFuture: shouldSaveFuture,
-        message: 'Đã lưu chữ ký điện tử' + (shouldSaveFuture ? ' (đã ghi nhớ cho các đợt về sau)' : '') + ' và gửi hồ sơ thành công!' + (mailSent ? ' Email xác nhận đã được gửi tới bạn.' : '')
+        message: 'Đã ký điện tử Mẫu CT01 và gửi hồ sơ thành công!' + (mailSent ? ' Email xác nhận đã được gửi tới bạn.' : '')
       };
     }
   }
@@ -3406,6 +3695,9 @@ function apiExportBatch(token, payload) {
   const onlyVerified = Boolean(payload.onlyVerified);
   const signDateStr = String(payload.signDateStr || '').trim();
   const markAsRegistered = Boolean(payload.markAsRegistered);
+  const includeIndividualPdfs = payload.includeIndividualPdfs !== undefined
+    ? Boolean(payload.includeIndividualPdfs)
+    : true;
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const bSheet = ss.getSheetByName(SHEETS.BATCHES);
@@ -3462,18 +3754,30 @@ function apiExportBatch(token, payload) {
   const stamp = Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyyMMdd_HHmmss');
   const safeBatchSlug = sanitizeFileName_(batchName).substring(0, 40);
   const batchFolder = exportRoot.createFolder(batchId + '_' + safeBatchSlug + '_' + stamp);
-  const pdfSubFolder = batchFolder.createFolder('PDF_Tach_Tung_Nguoi');
+  // Phân quyền chia sẻ 1 lần ở thư mục cha để mọi tệp Word/PDF bên trong tự động kế thừa mà không phải gọi setSharing lặp lại N lần
+  try {
+    batchFolder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (shareErr) {}
+
+  let pdfSubFolder = null;
+  if (includeIndividualPdfs) {
+    pdfSubFolder = batchFolder.createFolder('PDF_Tach_Tung_Nguoi');
+  }
 
   const mergedDocName = 'TongHop_CT01_ND30_' + batchId + '_' + safeBatchSlug;
   const mergedDoc = DocumentApp.create(mergedDocName);
   const mergedBody = mergedDoc.getBody();
   applyND30PageSetup_(mergedBody, 0);
 
+  // Tính kích thước PNG chữ ký Chủ hộ đúng 1 lần trước vòng lặp
+  __REQ_MEMO__.headSigDims = headSigBlob ? getPngDimensions_(headSigBlob) : null;
+
   const pdfBlobs = [];
   const individualResults = [];
   const now = formatDateTime_(new Date());
   const autoMailRegistered = String(cfg.AUTO_EMAIL_ON_REGISTERED || 'TRUE').toUpperCase() === 'TRUE';
   let mailRegSent = 0;
+  let regRowsMutated = false;
 
   targets.forEach(function (stu, idx) {
     const stuSigBlob = getSignatureBlob_(stu.SignatureFileId, stu.SignatureDataUrl);
@@ -3481,36 +3785,44 @@ function apiExportBatch(token, payload) {
     // 1. Ghi vào file Google Doc tổng hợp (giữ lề trái Word đúng 30mm = 85.04pt, dịch bảng chữ ký -56pt qua XML)
     renderCT01ND30IntoBody_(mergedBody, stu, cfg, dateParts, stuSigBlob, headSigBlob, solidLineBlob, idx > 0, 0);
 
-    // 2. Tạo Google Doc cá nhân -> xuất PDF chuẩn A4 Nghị định 30 (bù lề +56pt để con dấu lệch trái không cắt viền)
-    const singleDocName = 'CT01_' + stu.Cccd + '_' + sanitizeFileName_(stu.FullName);
-    const singleDoc = DocumentApp.create(singleDocName);
-    const singleBody = singleDoc.getBody();
-    applyND30PageSetup_(singleBody, 56);
-    renderCT01ND30IntoBody_(singleBody, stu, cfg, dateParts, stuSigBlob, headSigBlob, solidLineBlob, false, 56);
-    singleDoc.saveAndClose();
+    let pdfUrl = '';
+    if (includeIndividualPdfs && pdfSubFolder) {
+      // 2. Tạo Google Doc cá nhân -> xuất PDF chuẩn A4 Nghị định 30 khi người dùng chọn tách lẻ PDF
+      const singleDocName = 'CT01_' + stu.Cccd + '_' + sanitizeFileName_(stu.FullName);
+      const singleDoc = DocumentApp.create(singleDocName);
+      const singleBody = singleDoc.getBody();
+      applyND30PageSetup_(singleBody, 56);
+      renderCT01ND30IntoBody_(singleBody, stu, cfg, dateParts, stuSigBlob, headSigBlob, solidLineBlob, false, 56);
+      singleDoc.saveAndClose();
 
-    const singleFile = DriveApp.getFileById(singleDoc.getId());
-    const pdfBlob = singleFile.getAs('application/pdf').setName(singleDocName + '.pdf');
-    const savedPdf = pdfSubFolder.createFile(pdfBlob);
-    savedPdf.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-    const pdfUrl = savedPdf.getUrl();
+      const singleFile = DriveApp.getFileById(singleDoc.getId());
+      const pdfBlob = singleFile.getAs('application/pdf').setName(singleDocName + '.pdf');
+      const savedPdf = pdfSubFolder.createFile(pdfBlob);
+      pdfUrl = savedPdf.getUrl();
 
-    pdfBlobs.push(pdfBlob);
-    individualResults.push({
-      RegId: stu.RegId,
-      FullName: stu.FullName,
-      Cccd: stu.Cccd,
-      PdfUrl: pdfUrl
-    });
+      pdfBlobs.push(pdfBlob);
+      individualResults.push({
+        RegId: stu.RegId,
+        FullName: stu.FullName,
+        Cccd: stu.Cccd,
+        PdfUrl: pdfUrl
+      });
 
-    regSheet.getRange(stu.rowIndex, 19, 1, 2).setValues([[savedPdf.getId(), pdfUrl]]);
-    singleFile.setTrashed(true);
+      const rArr = regRows[stu.rowIndex - 1];
+      rArr[18] = savedPdf.getId();
+      rArr[19] = pdfUrl;
+      regRowsMutated = true;
+      try { singleFile.setTrashed(true); } catch (trErr) {}
+    }
 
-    // Tùy chọn chuyển luôn sang Đã đăng ký xong & báo mail cho sinh viên kèm link PDF
+    // Tùy chọn chuyển luôn sang Đã đăng ký xong & báo mail cho sinh viên
     if (markAsRegistered && stu.Status !== REG_STATUS.DA_DANG_KY) {
-      regSheet.getRange(stu.rowIndex, 10).setValue(REG_STATUS.DA_DANG_KY);
-      regSheet.getRange(stu.rowIndex, 24, 1, 2).setValues([[session.username, now]]);
-      regSheet.getRange(stu.rowIndex, 21).setValue(now);
+      const rArr = regRows[stu.rowIndex - 1];
+      rArr[9] = REG_STATUS.DA_DANG_KY;
+      rArr[20] = now;
+      rArr[23] = session.username;
+      rArr[24] = now;
+      regRowsMutated = true;
       if (autoMailRegistered && stu.Email && stu.Email.indexOf('@') > -1) {
         try {
           const sent = sendStatusNotificationEmail_({
@@ -3522,17 +3834,26 @@ function apiExportBatch(token, payload) {
             batchName: batchName,
             timestamp: now,
             staffNote: '',
-            pdfUrl: pdfUrl,
+            pdfUrl: pdfUrl || String(rArr[19] || ''),
             cfg: cfg
           });
           if (sent) {
-            regSheet.getRange(stu.rowIndex, 26).setValue('REGISTERED_OK');
+            rArr[25] = 'REGISTERED_OK';
             mailRegSent++;
           }
         } catch (e) {}
       }
     }
   });
+
+  if (regRowsMutated && regRows.length > 1) {
+    // Ghi hàng loạt các cột thay đổi J..Z (10..26) trong đúng 1 lệnh Sheet duy nhất thay vì 4N lệnh lẻ
+    const sliceJZ = [];
+    for (let r = 1; r < regRows.length; r++) {
+      sliceJZ.push(regRows[r].slice(9, 26));
+    }
+    regSheet.getRange(2, 10, sliceJZ.length, 17).setValues(sliceJZ);
+  }
 
   mergedDoc.saveAndClose();
   const mergedDocId = mergedDoc.getId();
@@ -3549,44 +3870,60 @@ function apiExportBatch(token, payload) {
     const rawDocxBlob = response.getBlob().setName(mergedDocName + '.docx');
     const docxBlob = patchDocxND30Formatting_(rawDocxBlob, mergedDocName + '.docx');
     wordFile = batchFolder.createFile(docxBlob);
-    wordFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-    mergedDocFile.setTrashed(true);
+    try { mergedDocFile.setTrashed(true); } catch (e) {}
   } else {
     mergedDocFile.moveTo(batchFolder);
-    mergedDocFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
     wordFile = mergedDocFile;
   }
 
-  const zipBlob = Utilities.zip(pdfBlobs, 'PDF_CT01_ND30_' + batchId + '.zip');
-  const zipFile = batchFolder.createFile(zipBlob);
-  zipFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-  pdfSubFolder.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-
   const wordDownloadUrl = 'https://drive.google.com/uc?export=download&id=' + wordFile.getId();
-  const zipDownloadUrl = 'https://drive.google.com/uc?export=download&id=' + zipFile.getId();
-  const pdfFolderUrl = pdfSubFolder.getUrl();
+  let zipFileId = String(bRows[batchRowIndex - 1][8] || '');
+  let zipDownloadUrl = String(bRows[batchRowIndex - 1][9] || '');
+  let pdfFolderId = String(bRows[batchRowIndex - 1][10] || '');
+  let pdfFolderUrl = String(bRows[batchRowIndex - 1][11] || '');
+
+  if (includeIndividualPdfs && pdfBlobs.length > 0 && pdfSubFolder) {
+    const zipBlob = Utilities.zip(pdfBlobs, 'PDF_CT01_ND30_' + batchId + '.zip');
+    const zipFile = batchFolder.createFile(zipBlob);
+    zipFileId = zipFile.getId();
+    zipDownloadUrl = 'https://drive.google.com/uc?export=download&id=' + zipFileId;
+    pdfFolderId = pdfSubFolder.getId();
+    pdfFolderUrl = pdfSubFolder.getUrl();
+  }
 
   bSheet.getRange(batchRowIndex, 6, 1, 7).setValues([[
     'EXPORTED',
     wordFile.getId(),
     wordDownloadUrl,
-    zipFile.getId(),
+    zipFileId,
     zipDownloadUrl,
-    pdfSubFolder.getId(),
+    pdfFolderId,
     pdfFolderUrl
   ]]);
 
-  logAction_(session, 'EXPORT_BATCH_ND30', batchId, 'Xuất ' + targets.length + ' phiếu CT01 chuẩn NĐ30' + (mailRegSent ? (', gửi ' + mailRegSent + ' mail hoàn tất') : ''));
+  logAction_(
+    session,
+    'EXPORT_BATCH_ND30',
+    batchId,
+    'Xuất ' + targets.length + ' phiếu CT01 chuẩn NĐ30 (' + (includeIndividualPdfs ? 'Word + PDF' : 'Chỉ Word siêu tốc') + ')' +
+      (mailRegSent ? (', gửi ' + mailRegSent + ' mail hoàn tất') : '')
+  );
+
+  let latestBatches = null;
+  try { latestBatches = apiGetBatches(token).batches; } catch (bErr) {}
 
   return {
     ok: true,
     count: targets.length,
+    includeIndividualPdfs: includeIndividualPdfs,
     wordUrl: wordDownloadUrl,
     wordViewUrl: wordFile.getUrl(),
     pdfZipUrl: zipDownloadUrl,
     pdfFolderUrl: pdfFolderUrl,
+    batches: latestBatches,
     individuals: individualResults,
-    message: 'Xuất thành công ' + targets.length + ' phiếu CT01 chuẩn Nghị định 30/2020/NĐ-CP (1 file Word tổng .docx + 1 ZIP PDF tách từng người)' +
+    message: 'Xuất thành công ' + targets.length + ' phiếu CT01 chuẩn Nghị định 30/2020/NĐ-CP (' +
+      (includeIndividualPdfs ? '1 file Word tổng .docx + 1 ZIP PDF tách từng người' : '1 file Word tổng .docx siêu tốc') + ')' +
       (markAsRegistered ? (' và xác nhận Đăng ký xong (' + mailRegSent + ' email đã gửi).') : '.')
   };
 }
@@ -4160,7 +4497,7 @@ function appendSignatureBelowHeaderPt_(cell, sigBlob, maxWidthPt, maxHeightPt, h
 
   try {
     const inlineImg = p.appendInlineImage(sigBlob);
-    const dims = getPngDimensions_(sigBlob);
+    const dims = (maxWidthPt === 156 && __REQ_MEMO__.headSigDims) ? __REQ_MEMO__.headSigDims : getPngDimensions_(sigBlob);
     const origW = (dims && dims.width) ? dims.width : (inlineImg.getWidth() || 240);
     const origH = (dims && dims.height) ? dims.height : (inlineImg.getHeight() || 100);
     const maxWidthPx = maxWidthPt * (4 / 3);
@@ -4197,15 +4534,21 @@ function fillSigCellRich_(cell, lineDefs, font) {
 }
 
 function getSignatureBlob_(fileId, dataUrl) {
-  if (fileId) {
-    try {
-      return DriveApp.getFileById(fileId).getBlob();
-    } catch (e) {}
-  }
+  // Ưu tiên giải mã trực tiếp từ chuỗi Base64 đã có sẵn trong bộ nhớ (0.5ms, không tốn cuộc gọi Google Drive)
   if (dataUrl && dataUrl.indexOf('base64,') > -1) {
     try {
       const bytes = Utilities.base64Decode(dataUrl.split(',')[1]);
       return Utilities.newBlob(bytes, 'image/png', 'signature.png');
+    } catch (e) {}
+  }
+  if (fileId) {
+    if (__REQ_MEMO__.sigBlobByFileId[fileId]) {
+      return __REQ_MEMO__.sigBlobByFileId[fileId];
+    }
+    try {
+      const b = DriveApp.getFileById(fileId).getBlob();
+      __REQ_MEMO__.sigBlobByFileId[fileId] = b;
+      return b;
     } catch (e) {}
   }
   return null;
@@ -4279,9 +4622,7 @@ function apiSaveConfig(token, cfgObj) {
     cfgObj.WEB_APP_URL = cleanedUrl;
   }
 
-  Object.keys(cfgObj).forEach(function (key) {
-    upsertConfigKey_(key, String(cfgObj[key]), '');
-  });
+  upsertConfigKeysBatch_(cfgObj);
 
   logAction_(session, 'UPDATE_CONFIG', 'Config', 'Cập nhật cấu hình CT01 chuẩn NĐ30, Đại diện BQL & Email tự động');
   return {
@@ -4293,7 +4634,8 @@ function apiSaveConfig(token, cfgObj) {
 }
 
 function upsertConfigKey_(key, value, desc) {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  invalidateConfigMemo_();
+  const ss = getActiveSsFast_();
   const sh = ss.getSheetByName(SHEETS.CONFIG);
   const rows = sh.getDataRange().getValues();
   for (let i = 1; i < rows.length; i++) {
@@ -4303,6 +4645,41 @@ function upsertConfigKey_(key, value, desc) {
     }
   }
   sh.appendRow([String(key), String(value), String(desc || '')]);
+}
+
+function upsertConfigKeysBatch_(kvObj) {
+  invalidateConfigMemo_();
+  const keys = Object.keys(kvObj || {});
+  if (keys.length === 0) return;
+  const ss = getActiveSsFast_();
+  const sh = ss.getSheetByName(SHEETS.CONFIG);
+  const rows = sh.getDataRange().getValues();
+  const rowIndexByKey = {};
+  for (let i = 1; i < rows.length; i++) {
+    rowIndexByKey[String(rows[i][0])] = i;
+  }
+  let modifiedExisting = false;
+  const toAppend = [];
+  keys.forEach(function (k) {
+    const valStr = String(kvObj[k]);
+    if (rowIndexByKey[k] !== undefined) {
+      rows[rowIndexByKey[k]][1] = valStr;
+      modifiedExisting = true;
+    } else {
+      toAppend.push([k, valStr, '']);
+    }
+  });
+  if (modifiedExisting && rows.length > 1) {
+    const outVals = [];
+    for (let i = 1; i < rows.length; i++) {
+      outVals.push([rows[i][1]]);
+    }
+    sh.getRange(2, 2, outVals.length, 1).setValues(outVals);
+  }
+  if (toAppend.length > 0) {
+    const startR = sh.getLastRow() + 1;
+    sh.getRange(startR, 1, toAppend.length, 3).setValues(toAppend);
+  }
 }
 
 /**
@@ -4465,8 +4842,13 @@ function upsertStudentSavedSignature_(opts) {
 
   let savedVaultFileId = '';
   let storedDataUrl = '';
+  const reuseFileId = String(o.reuseFileId || '').trim();
 
-  if (sigB64 && sigB64.indexOf('data:image/png;base64,') === 0) {
+  if (reuseFileId && sigB64 && sigB64.indexOf('data:image/png;base64,') === 0) {
+    // Dùng chung tệp chữ ký PNG vừa tải lên Google Drive — loại bỏ hoàn toàn lần upload Drive thứ 2
+    savedVaultFileId = reuseFileId;
+    storedDataUrl = sigB64.length <= 45000 ? sigB64 : '';
+  } else if (sigB64 && sigB64.indexOf('data:image/png;base64,') === 0) {
     const bytes = Utilities.base64Decode(sigB64.split(',')[1]);
     const blob = Utilities.newBlob(bytes, 'image/png', 'SAVED_SIG_' + (cleanCccd || stuId) + '.png');
     const vaultFolder = getOrCreateSubFolder_(getRootFolder_(), 'ChuKy_LuuTru');
@@ -4522,9 +4904,7 @@ function upsertStudentSavedSignature_(opts) {
   ];
 
   if (targetRow > 0) {
-    if (prevVaultFileId && prevVaultFileId !== savedVaultFileId && prevVaultFileId !== sourceFileId) {
-      try { DriveApp.getFileById(prevVaultFileId).setTrashed(true); } catch (e) {}
-    }
+    // Không xóa prevVaultFileId trên Drive vì các đợt hồ sơ học kỳ trước có thể đang tham chiếu chung ID tệp này
     sh.getRange(targetRow, 1).setNumberFormat('@');
     sh.getRange(targetRow, 1, 1, 8).setValues([rowValues]);
   } else {
@@ -4571,25 +4951,16 @@ function deleteStudentSavedSignature_(cccd, studentId) {
 }
 
 function cloneSavedSignatureToRegFolder_(savedEntry, cleanCccd, regId) {
-  const dataUrl = resolveSavedSignatureDataUrl_(savedEntry);
-  if (!dataUrl || dataUrl.indexOf('data:image/png;base64,') !== 0) {
-    return { fileId: savedEntry.SignatureFileId || '', dataUrl: savedEntry.SignatureDataUrl || '' };
-  }
-  try {
-    const bytes = Utilities.base64Decode(dataUrl.split(',')[1]);
-    const blob = Utilities.newBlob(bytes, 'image/png', 'SIG_REUSED_' + cleanCccd + '_' + regId + '.png');
-    const sigFolder = getOrCreateSubFolder_(getRootFolder_(), 'ChuKy_SinhVien');
-    const savedFile = sigFolder.createFile(blob);
-    return {
-      fileId: savedFile.getId(),
-      dataUrl: dataUrl.length <= 45000 ? dataUrl : ''
-    };
-  } catch (e) {
-    return {
-      fileId: savedEntry.SignatureFileId || '',
-      dataUrl: dataUrl.length <= 45000 ? dataUrl : ''
-    };
-  }
+  if (!savedEntry) return { fileId: '', dataUrl: '' };
+  // Tham chiếu trực tiếp SignatureFileId & SignatureDataUrl trong kho lưu trữ (0ms, không nhân bản N tệp PNG trên Drive)
+  const rawUrl = savedEntry.SignatureDataUrl || '';
+  const dataUrl = (rawUrl && rawUrl.indexOf('data:image/') === 0)
+    ? rawUrl
+    : resolveSavedSignatureDataUrl_(savedEntry);
+  return {
+    fileId: savedEntry.SignatureFileId || '',
+    dataUrl: (dataUrl && dataUrl.length <= 45000) ? dataUrl : ''
+  };
 }
 
 /**
@@ -4775,25 +5146,25 @@ function apiApplySavedSignaturesToRegistrations(token, payload) {
     const submittedAt = String(rows[i][13] || '').trim() || now;
     const noteText = 'Áp dụng chữ ký đã lưu (' + (savedEntry.UpdatedAt || 'kho lưu trữ') + ')';
 
-    sh.getRange(i + 1, 10, 1, 5).setValues([[
-      targetStatus,
-      copied.fileId,
-      copied.dataUrl,
-      now,
-      submittedAt
-    ]]);
-
+    let nextChkBy = String(rows[i][15] || '');
+    let nextChkAt = String(rows[i][16] || '');
+    let nextRegBy = String(rows[i][23] || '');
+    let nextRegAt = String(rows[i][24] || '');
     if (targetStatus === REG_STATUS.DU_HO_SO) {
-      sh.getRange(i + 1, 16, 1, 3).setValues([[session.username, now, noteText]]);
+      nextChkBy = session.username;
+      nextChkAt = now;
     } else if (targetStatus === REG_STATUS.DA_DANG_KY) {
-      const chkBy = String(rows[i][15] || '').trim() || session.username;
-      const chkAt = String(rows[i][16] || '').trim() || now;
-      sh.getRange(i + 1, 16, 1, 3).setValues([[chkBy, chkAt, noteText]]);
-      sh.getRange(i + 1, 24, 1, 2).setValues([[session.username, now]]);
-    } else {
-      sh.getRange(i + 1, 18).setValue(noteText);
+      nextChkBy = nextChkBy.trim() || session.username;
+      nextChkAt = nextChkAt.trim() || now;
+      nextRegBy = session.username;
+      nextRegAt = now;
     }
-    sh.getRange(i + 1, 21).setValue(now);
+    sh.getRange(i + 1, 10, 1, 17).setValues([[
+      targetStatus, copied.fileId, copied.dataUrl, now, submittedAt,
+      rows[i][14] || '', nextChkBy, nextChkAt, noteText,
+      rows[i][18] || '', rows[i][19] || '', now,
+      rows[i][21] || '', rows[i][22] || '', nextRegBy, nextRegAt, rows[i][25] || ''
+    ]]);
     appliedCount++;
 
     const stuEmail = String(rows[i][8] || '').trim();
@@ -4968,6 +5339,7 @@ function apiManageHeadSignatureVault(token, payload) {
     if (!found) {
       throw new Error('Không tìm thấy mẫu chữ ký Chủ hộ đã lưu.');
     }
+    invalidateConfigMemo_();
     upsertConfigKey_('CHU_KY_CHU_HO_FILE_ID', found.fileId || '', '');
     upsertConfigKey_('CHU_KY_CHU_HO_DATA_URL', (found.dataUrl && found.dataUrl.length <= 45000) ? found.dataUrl : '', '');
     if (found.tenChuHo) upsertConfigKey_('TEN_CHU_HO', found.tenChuHo, '');
@@ -5038,10 +5410,15 @@ function readAllObjects_(sheetName) {
 }
 
 function getConfigMap_() {
+  if (__REQ_MEMO__.configMap && (Date.now() - __REQ_MEMO__.ts < 1500)) {
+    return Object.assign({}, __REQ_MEMO__.configMap);
+  }
   const list = readAllObjects_(SHEETS.CONFIG);
   const map = {};
   list.forEach(function (r) { map[r.Key] = r.Value; });
-  return map;
+  __REQ_MEMO__.configMap = map;
+  __REQ_MEMO__.ts = Date.now();
+  return Object.assign({}, map);
 }
 
 /**
@@ -5056,8 +5433,17 @@ function getPublicConfig_(viewerRole) {
     headSig = map.CHU_KY_CHU_HO_DATA_URL || '';
     if (!headSig && map.CHU_KY_CHU_HO_FILE_ID) {
       try {
-        const blob = DriveApp.getFileById(map.CHU_KY_CHU_HO_FILE_ID).getBlob();
-        headSig = 'data:image/png;base64,' + Utilities.base64Encode(blob.getBytes());
+        const cache = CacheService.getScriptCache();
+        const cachedHead = cache ? cache.get('HEAD_SIG_DATA_URL_CACHE_V1') : null;
+        if (cachedHead) {
+          headSig = cachedHead;
+        } else {
+          const blob = DriveApp.getFileById(map.CHU_KY_CHU_HO_FILE_ID).getBlob();
+          headSig = 'data:image/png;base64,' + Utilities.base64Encode(blob.getBytes());
+          if (cache && headSig.length <= 95000) {
+            cache.put('HEAD_SIG_DATA_URL_CACHE_V1', headSig, 21600);
+          }
+        }
       } catch (e) {}
     }
   }
@@ -5095,9 +5481,30 @@ function getRootFolder_() {
 }
 
 function getOrCreateSubFolder_(parent, name) {
+  if (__REQ_MEMO__.subFolders[name]) {
+    return __REQ_MEMO__.subFolders[name];
+  }
+  let cache = null;
+  const cacheKey = 'DRV_SUBFOLDER_V1_' + name;
+  try {
+    cache = CacheService.getScriptCache();
+    const cachedId = cache ? cache.get(cacheKey) : '';
+    if (cachedId) {
+      const f = DriveApp.getFolderById(cachedId);
+      if (f) {
+        __REQ_MEMO__.subFolders[name] = f;
+        return f;
+      }
+    }
+  } catch (e) {}
+
   const it = parent.getFoldersByName(name);
-  if (it.hasNext()) return it.next();
-  return parent.createFolder(name);
+  const folder = it.hasNext() ? it.next() : parent.createFolder(name);
+  __REQ_MEMO__.subFolders[name] = folder;
+  if (cache && folder && typeof folder.getId === 'function') {
+    try { cache.put(cacheKey, folder.getId(), 21600); } catch (ce) {}
+  }
+  return folder;
 }
 
 function logAction_(session, action, target, detail) {

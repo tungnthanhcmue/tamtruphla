@@ -64,6 +64,7 @@ function safeRemoveStorage(key) {
       directSigDataUrl: '',
       directUploadedImg: null,
       pendingLoginRegId: '',
+      pendingBootstrap: null,
       showDirectSubmittedSig: false,
       autoSyncTimerId: null,
       isSyncing: false
@@ -286,6 +287,7 @@ function safeRemoveStorage(key) {
           if (res && res.ok) {
             STATE.user = res.user;
             STATE.config = res.config || {};
+            STATE.pendingBootstrap = res.bootstrap || null;
             enterApp();
           } else {
             safeRemoveStorage('ktx_ct01_token');
@@ -488,6 +490,7 @@ function safeRemoveStorage(key) {
     }
 
     async function submitDirectSignForm() {
+      flushSignaturePadNow('dsDrawCanvas');
       if (!STATE.directReg) return;
       if (!STATE.directSigDataUrl) {
         toast('Vui lòng ký tên trực tiếp vào khung trên màn hình trước khi gửi.', 'warn');
@@ -585,6 +588,7 @@ function safeRemoveStorage(key) {
         STATE.token = res.token;
         STATE.user = res.user;
         STATE.config = res.config || {};
+        STATE.pendingBootstrap = res.bootstrap || null;
         safeSetStorage('ktx_ct01_token', res.token);
         enterApp();
       } catch (err) {
@@ -803,6 +807,7 @@ function safeRemoveStorage(key) {
         STATE.token = res.token;
         STATE.user = res.user;
         STATE.config = res.config || {};
+        STATE.pendingBootstrap = res.bootstrap || null;
         safeSetStorage('ktx_ct01_token', res.token);
         toast(res.message || 'Đăng nhập bằng Gmail OTP thành công!');
         enterApp();
@@ -1025,6 +1030,18 @@ function safeRemoveStorage(key) {
       startAutoSyncTimer();
     }
 
+    function applyBatchesToUI(batchesList) {
+      STATE.batches = batchesList || [];
+      const sel = document.getElementById('filterRegBatch');
+      if (sel) {
+        const cur = sel.value;
+        sel.innerHTML = `<option value="ALL">Tất cả đợt hồ sơ</option>` +
+          STATE.batches.map(b => `<option value="${b.BatchId}">${esc(b.BatchName)} (${b.Stats.total} SV)</option>`).join('');
+        if (cur && (cur === 'ALL' || STATE.batches.some(b => b.BatchId === cur))) sel.value = cur;
+      }
+      renderBatchesList();
+    }
+
     function switchTab(tabId) {
       document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
       document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
@@ -1033,9 +1050,30 @@ function safeRemoveStorage(key) {
       if (panel) panel.classList.remove('hidden');
       if (btn) btn.classList.add('active');
 
-      if (tabId === 'student-portal') loadStudentPortal();
-      if (tabId === 'review') { loadBatches().then(loadRegistrations); loadMailQuota(); }
-      if (tabId === 'batches') { loadStudents(); loadBatches(); }
+      const boot = STATE.pendingBootstrap;
+      if (boot) {
+        STATE.pendingBootstrap = null;
+        if (tabId === 'student-portal' && boot.student) {
+          applyStudentPortalPayload(boot);
+          return;
+        }
+        if (tabId === 'review' && Array.isArray(boot.batches) && Array.isArray(boot.registrations)) {
+          applyBatchesToUI(boot.batches);
+          STATE.registrations = boot.registrations;
+          renderReviewStats();
+          renderRegistrationsTable();
+          loadMailQuota();
+          return;
+        }
+      }
+
+      if (tabId === 'student-portal') loadStudentPortal(STATE.registrations.length > 0);
+      if (tabId === 'review') {
+        const silent = STATE.registrations.length > 0;
+        Promise.all([loadBatches(), loadRegistrations(silent)]);
+        loadMailQuota();
+      }
+      if (tabId === 'batches') { Promise.all([loadStudents(), loadBatches()]); }
       if (tabId === 'students') loadStudents();
       if (tabId === 'users') loadUsers();
       if (tabId === 'config') { loadConfig(); loadLogs(); }
@@ -1044,11 +1082,21 @@ function safeRemoveStorage(key) {
     // =========================================================================
     // CỔNG SINH VIÊN (4 BƯỚC RÕ RÀNG: KHỞI TẠO -> ĐÃ KÝ -> KIỂM TRA XONG -> ĐĂNG KÝ XONG)
     // =========================================================================
-    async function loadStudentPortal() {
+    async function loadStudentPortal(silent = false) {
       try {
-        showLoading('Đang tải hồ sơ của bạn...');
+        if (!silent) showLoading('Đang tải hồ sơ của bạn...');
         const res = await runGAS('apiGetStudentPortal', STATE.token);
-        const s = res.student;
+        applyStudentPortalPayload(res);
+      } catch (err) {
+        if (!silent) toast(err.message, 'error');
+      } finally {
+        if (!silent) hideLoading();
+      }
+    }
+
+    function applyStudentPortalPayload(res) {
+      if (!res || !res.student) return;
+      const s = res.student;
         STATE.config = res.config || STATE.config;
         STATE.studentProfile = s;
         STATE.studentSavedSig = res.savedSignature || { hasSaved: false, dataUrl: '', updatedAt: '' };
@@ -1165,18 +1213,13 @@ function safeRemoveStorage(key) {
           `;
         }).join('');
 
-        // Nếu sinh viên bấm từ Ô "Đăng nhập để ký" trong Email, tự mở luôn hộp thoại ký
-        if (STATE.pendingLoginRegId) {
-          const target = STATE.registrations.find(x => x.RegId === STATE.pendingLoginRegId);
-          STATE.pendingLoginRegId = '';
-          if (target && ['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(target.Status)) {
-            openSignModal(target.RegId);
-          }
+      // Nếu sinh viên bấm từ Ô "Đăng nhập để ký" trong Email, tự mở luôn hộp thoại ký
+      if (STATE.pendingLoginRegId) {
+        const target = STATE.registrations.find(x => x.RegId === STATE.pendingLoginRegId);
+        STATE.pendingLoginRegId = '';
+        if (target && ['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(target.Status)) {
+          openSignModal(target.RegId);
         }
-      } catch (err) {
-        toast(err.message, 'error');
-      } finally {
-        hideLoading();
       }
     }
 
@@ -1374,8 +1417,8 @@ function safeRemoveStorage(key) {
       const sx = Math.max(0, minX - pad);
       const sy = Math.max(0, minY - pad);
 
-      const maxOutW = 440;
-      const maxOutH = 190;
+      const maxOutW = 380;
+      const maxOutH = 165;
       const ratio = Math.min(1, maxOutW / cw, maxOutH / ch);
       const out = document.createElement('canvas');
       out.width = Math.max(1, Math.round(cw * ratio));
@@ -1384,11 +1427,17 @@ function safeRemoveStorage(key) {
       return out.toDataURL('image/png');
     }
 
+    const __sigPadFlushers = {};
+    function flushSignaturePadNow(canvasId) {
+      if (__sigPadFlushers[canvasId]) __sigPadFlushers[canvasId]();
+    }
+
     function initSignaturePad(canvasId, colorSelectId, widthRangeId, onUpdate) {
       const canvas = document.getElementById(canvasId);
       if (!canvas) return;
       const ctx = canvas.getContext('2d');
       let drawing = false;
+      let trimTimer = null;
 
       function getPos(e) {
         const rect = canvas.getBoundingClientRect();
@@ -1417,10 +1466,31 @@ function safeRemoveStorage(key) {
         ctx.lineTo(p.x, p.y);
         ctx.stroke();
       };
+      __sigPadFlushers[canvasId] = () => {
+        if (trimTimer) {
+          clearTimeout(trimTimer);
+          trimTimer = null;
+          onUpdate(trimTransparentCanvas(canvas));
+        }
+      };
+
+      const startClearTimer = () => {
+        if (trimTimer) {
+          clearTimeout(trimTimer);
+          trimTimer = null;
+        }
+      };
+      canvas.addEventListener('mousedown', startClearTimer);
+      canvas.addEventListener('touchstart', startClearTimer, { passive: true });
+
       const end = () => {
         if (!drawing) return;
         drawing = false;
-        onUpdate(trimTransparentCanvas(canvas));
+        if (trimTimer) clearTimeout(trimTimer);
+        trimTimer = setTimeout(() => {
+          trimTimer = null;
+          onUpdate(trimTransparentCanvas(canvas));
+        }, 75);
       };
 
       canvas.addEventListener('mousedown', start);
@@ -1562,7 +1632,7 @@ function safeRemoveStorage(key) {
 
       adminPanel.classList.toggle('hidden', !isProxy);
       sampleBtn.classList.toggle('hidden', !isAdminActor);
-      saveFutureWrap.classList.toggle('hidden', isVaultOnly);
+      saveFutureWrap.classList.toggle('hidden', !isProxy);
       chkSaveFuture.checked = true;
 
       if (isProxy) {
@@ -1810,6 +1880,7 @@ function safeRemoveStorage(key) {
     }
 
     async function submitSignModal(openNextAfterSave = false) {
+      flushSignaturePadNow('drawCanvas');
       if (!STATE.finalSignatureDataUrl) {
         toast('Vui lòng ký trên màn hình hoặc tải/dán ảnh chữ ký trước khi lưu.', 'warn');
         return;
@@ -1889,11 +1960,36 @@ function safeRemoveStorage(key) {
           showLoading('Admin đang ký thay hồ sơ Mẫu CT01 & lưu chữ ký...');
           const res = await runGAS('apiAdminSignOnBehalf', STATE.token, payload);
           if (saveForFuture) cacheStudentSigLocally(STATE.activeSignReg.Cccd, STATE.finalSignatureDataUrl);
+
+          // Cập nhật tức thì trên bộ nhớ trình duyệt (0ms) thay vì đợi 4 API tải lại
+          const regTarget = STATE.registrations.find(x => x.RegId === currentRegId);
+          if (regTarget) {
+            regTarget.Status = res.status || payload.nextStatus;
+            regTarget.HasSignature = true;
+            regTarget.SignatureDataUrl = res.signatureDataUrl || STATE.finalSignatureDataUrl;
+            regTarget.SignedAt = res.signedAt || regTarget.SignedAt;
+            regTarget.SubmittedAt = res.submittedAt || regTarget.SubmittedAt;
+            if (payload.phone) regTarget.Phone = payload.phone;
+            if (payload.email) regTarget.Email = payload.email;
+            if (res.staffNote !== undefined) regTarget.StaffNote = res.staffNote;
+            if (res.lastMailType) regTarget.LastMailType = res.lastMailType;
+            if (saveForFuture) {
+              regTarget.HasSavedSignature = true;
+              regTarget.SavedSignatureDataUrl = STATE.finalSignatureDataUrl;
+            }
+          }
+          const stuTarget = (STATE.students || []).find(s => s.StudentId === STATE.activeSignReg.StudentId || padCccd12Client(s.Cccd) === padCccd12Client(STATE.activeSignReg.Cccd));
+          if (stuTarget) {
+            if (payload.phone) stuTarget.Phone = payload.phone;
+            if (payload.email) stuTarget.Email = payload.email;
+            if (saveForFuture) {
+              stuTarget.HasSavedSignature = true;
+              stuTarget.SavedSignatureDataUrl = STATE.finalSignatureDataUrl;
+            }
+          }
+          renderReviewStats();
+          renderRegistrationsTable();
           toast(res.message);
-          await loadRegistrations();
-          loadStudents();
-          loadBatches();
-          loadMailQuota();
 
           if (openNextAfterSave) {
             const nextUnsigned = getFilteredRegistrationsForReview().find(x =>
@@ -1906,6 +2002,7 @@ function safeRemoveStorage(key) {
             toast('Đã hoàn tất ký thay toàn bộ hồ sơ chưa ký trong bộ lọc hiện tại!');
           }
           closeModal('signModal');
+          loadBatches();
         } catch (err) {
           toast(err.message, 'error');
         } finally {
@@ -1916,11 +2013,30 @@ function safeRemoveStorage(key) {
 
       try {
         showLoading('Đang lưu chữ ký điện tử và gửi hồ sơ...');
-        const res = await runGAS('apiStudentSubmitSignature', STATE.token, STATE.activeSignReg.RegId, STATE.finalSignatureDataUrl, saveForFuture);
-        if (saveForFuture) cacheStudentSigLocally(STATE.activeSignReg.Cccd, STATE.finalSignatureDataUrl);
+        const signedUrl = STATE.finalSignatureDataUrl;
+        const targetRegId = STATE.activeSignReg.RegId;
+        const res = await runGAS('apiStudentSubmitSignature', STATE.token, targetRegId, signedUrl, saveForFuture);
+        if (saveForFuture) {
+          cacheStudentSigLocally(STATE.activeSignReg.Cccd, signedUrl);
+          STATE.studentSavedSig = { hasSaved: true, dataUrl: signedUrl, updatedAt: res.signedAt || 'Vừa lưu' };
+        }
+        const localReg = STATE.registrations.find(x => x.RegId === targetRegId);
+        if (localReg) {
+          localReg.Status = res.status || 'DA_GUI';
+          localReg.HasSignature = true;
+          localReg.SignatureDataUrl = res.signatureDataUrl || signedUrl;
+          localReg.SignedAt = res.signedAt || new Date().toLocaleString('vi-VN');
+          localReg.SubmittedAt = res.submittedAt || localReg.SignedAt;
+          applyStudentPortalPayload({
+            student: STATE.studentProfile,
+            savedSignature: STATE.studentSavedSig,
+            registrations: STATE.registrations
+          });
+        } else {
+          loadStudentPortal(true);
+        }
         toast(res.message);
         closeModal('signModal');
-        loadStudentPortal();
       } catch (err) {
         toast(err.message, 'error');
       } finally {
@@ -2036,9 +2152,9 @@ function safeRemoveStorage(key) {
       } catch (e) {}
     }
 
-    async function loadRegistrations() {
+    async function loadRegistrations(silent = false) {
       try {
-        showLoading('Đang tải danh sách hồ sơ...');
+        if (!silent) showLoading('Đang tải danh sách hồ sơ...');
         const batchId = document.getElementById('filterRegBatch').value;
         const status = document.getElementById('filterRegStatus').value;
         const res = await runGAS('apiGetRegistrations', STATE.token, { batchId, status });
@@ -2046,9 +2162,9 @@ function safeRemoveStorage(key) {
         renderReviewStats();
         renderRegistrationsTable();
       } catch (err) {
-        toast(err.message, 'error');
+        if (!silent) toast(err.message, 'error');
       } finally {
-        hideLoading();
+        if (!silent) hideLoading();
       }
     }
 
@@ -2837,8 +2953,13 @@ function safeRemoveStorage(key) {
         payload.excelRows = STATE.batchExcelRows;
       }
 
+      const estCount = mode === 'SINGLE' ? 1 : (mode === 'SELECTED' ? payload.studentIds.length : payload.excelRows.length);
+      if (sendInviteEmail && estCount > 2) {
+        payload.deferInviteEmails = true;
+      }
+
       try {
-        showLoading('Đang khởi tạo đợt hồ sơ & gửi email mời ký điện tử...');
+        showLoading(payload.deferInviteEmails ? 'Đang khởi tạo nhanh đợt hồ sơ...' : 'Đang khởi tạo đợt hồ sơ & gửi email mời ký...');
         const res = await runGAS('apiCreateBatch', STATE.token, payload);
         toast(res.message);
         document.getElementById('newBatchName').value = '';
@@ -2848,25 +2969,49 @@ function safeRemoveStorage(key) {
         document.getElementById('batchExcelInput').value = '';
         document.getElementById('batchExcelPreviewWrap').classList.add('hidden');
         document.getElementById('btnCreateFromExcel').disabled = true;
-        loadStudents();
-        loadBatches();
-      } catch (err) {
-        toast(err.message, 'error');
-      } finally {
+        renderMultiStudentPicker();
+
+        if (Array.isArray(res.batches)) {
+          applyBatchesToUI(res.batches);
+        } else {
+          loadBatches();
+        }
+        if (mode === 'EXCEL') loadStudents();
         hideLoading();
+
+        // Gửi email mời ký ngầm theo từng lô 15 sinh viên để giao diện mở khóa ngay lập tức
+        if (Array.isArray(res.pendingInviteRegIds) && res.pendingInviteRegIds.length > 0) {
+          sendPendingInvitesInBackgroundChunks(res.pendingInviteRegIds, res.batchName || batchName || 'đợt mới');
+        }
+      } catch (err) {
+        hideLoading();
+        toast(err.message, 'error');
+      }
+    }
+
+    async function sendPendingInvitesInBackgroundChunks(regIds, batchLabel) {
+      const chunkSize = 15;
+      let totalSent = 0;
+      for (let i = 0; i < regIds.length; i += chunkSize) {
+        const chunk = regIds.slice(i, i + chunkSize);
+        try {
+          const mRes = await runGAS('apiSendInviteEmails', STATE.token, { regIds: chunk, onlyUnsigned: true });
+          totalSent += (mRes && typeof mRes.sentCount === 'number') ? mRes.sentCount : chunk.length;
+        } catch (err) {
+          toast(`Lỗi gửi một phần email mời ký: ${err.message}`, 'warn');
+          break;
+        }
+      }
+      if (totalSent > 0) {
+        toast(`✉ Đã gửi xong ${totalSent} email mời ký điện tử cho "${batchLabel}"!`);
+        loadMailQuota();
       }
     }
 
     async function loadBatches() {
       try {
         const res = await runGAS('apiGetBatches', STATE.token);
-        STATE.batches = res.batches || [];
-        const sel = document.getElementById('filterRegBatch');
-        const cur = sel.value;
-        sel.innerHTML = `<option value="ALL">Tất cả đợt hồ sơ</option>` +
-          STATE.batches.map(b => `<option value="${b.BatchId}">${esc(b.BatchName)} (${b.Stats.total} SV)</option>`).join('');
-        if (cur) sel.value = cur;
-        renderBatchesList();
+        applyBatchesToUI(res.batches || []);
       } catch (err) {
         toast(err.message, 'error');
       }
@@ -2918,6 +3063,8 @@ function safeRemoveStorage(key) {
       document.getElementById('exportBatchId').value = batchId;
       document.getElementById('exportBatchTitle').textContent = 'Đợt hồ sơ: ' + batchName;
       document.getElementById('exportMarkRegistered').checked = false;
+      const incPdfEl = document.getElementById('exportIncludePdfs');
+      if (incPdfEl) incPdfEl.checked = false;
       openModal('exportModal');
     }
 
@@ -2926,12 +3073,26 @@ function safeRemoveStorage(key) {
       const signDateStr = document.getElementById('exportSignDate').value;
       const onlyVerified = document.getElementById('exportOnlyVerified').checked;
       const markAsRegistered = document.getElementById('exportMarkRegistered').checked;
+      const incPdfEl = document.getElementById('exportIncludePdfs');
+      const includeIndividualPdfs = markAsRegistered || Boolean(incPdfEl && incPdfEl.checked);
       closeModal('exportModal');
       try {
-        showLoading('Đang tạo Word tổng (.docx) & tách PDF chuẩn Nghị định 30/2020/NĐ-CP...');
-        const res = await runGAS('apiExportBatch', STATE.token, { batchId, signDateStr, onlyVerified, markAsRegistered });
+        showLoading(includeIndividualPdfs
+          ? 'Đang tạo Word tổng (.docx) & tách PDF chuẩn Nghị định 30/2020/NĐ-CP...'
+          : '⚡ Đang xuất siêu tốc File Word tổng (.docx) chuẩn Nghị định 30/2020/NĐ-CP...');
+        const res = await runGAS('apiExportBatch', STATE.token, {
+          batchId,
+          signDateStr,
+          onlyVerified,
+          markAsRegistered,
+          includeIndividualPdfs
+        });
         toast(res.message);
-        loadBatches();
+        if (Array.isArray(res.batches)) {
+          applyBatchesToUI(res.batches);
+        } else {
+          loadBatches();
+        }
       } catch (err) {
         toast(err.message, 'error');
       } finally {
@@ -3403,6 +3564,7 @@ function safeRemoveStorage(key) {
     }
 
     async function saveCurrentHeadSigToVault() {
+      flushSignaturePadNow('headDrawCanvas');
       const currentDataUrl = STATE.pendingHeadSigBase64 || (document.getElementById('headSigPreviewImg') && !document.getElementById('headSigPreviewImg').classList.contains('hidden') ? document.getElementById('headSigPreviewImg').src : '');
       if (!currentDataUrl || currentDataUrl.indexOf('data:image/') !== 0) {
         toast('Vui lòng tải ảnh hoặc ký chữ ký Đại diện BQL trước khi lưu vào kho.', 'warn');
@@ -3473,6 +3635,7 @@ function safeRemoveStorage(key) {
     }
 
     async function saveSystemConfig() {
+      flushSignaturePadNow('headDrawCanvas');
       try {
         showLoading('Đang lưu cấu hình, chữ ký Đại diện BQL & Email...');
         const payload = {
@@ -3745,7 +3908,7 @@ function safeRemoveStorage(key) {
           }
           db.quota = Math.max(0, db.quota - 1);
           db.logs.unshift({ Timestamp: nowStr(), Username: r.Cccd, Role: 'DIRECT_LINK', Action: 'DIRECT_SIGN_SUBMIT', Target: r.RegId, Detail: 'Ký trực tiếp qua link mã hóa (Đã lưu chữ ký dùng về sau)' });
-          return { ok: true, submittedAt: r.SubmittedAt, mailSent: true, message: 'Đã ký điện tử Mẫu CT01 (đã lưu chữ ký cho các đợt về sau) & gửi hồ sơ thành công!' };
+          return { ok: true, submittedAt: r.SubmittedAt, mailSent: true, message: 'Đã ký điện tử Mẫu CT01 và gửi hồ sơ thành công!' };
         }
         if (fn === 'apiGetBatches') {
           const list = db.batches.map(b => {
@@ -3927,7 +4090,7 @@ function safeRemoveStorage(key) {
             const c12 = padCccd12Client(r.Cccd);
             db.savedSignatures[c12] = { Cccd: c12, StudentId: r.StudentId, FullName: r.FullName, SignatureDataUrl: sig, SavedSource: 'STUDENT_PORTAL', UpdatedAt: r.SubmittedAt };
           }
-          return { ok: true, mailSent: true, message: 'Đã lưu chữ ký điện tử (ghi nhớ cho các đợt về sau), gửi hồ sơ và gửi email xác nhận thành công!' };
+          return { ok: true, mailSent: true, message: 'Đã ký điện tử Mẫu CT01 và gửi hồ sơ thành công!' };
         }
         if (fn === 'apiStudentManageSavedSignature') {
           mockSyncColKToColE();

@@ -173,9 +173,8 @@
             </div>
           </div>
 
-          <label class="flex items-start gap-2.5 text-xs text-emerald-950 bg-emerald-50/80 border border-emerald-200 p-3 rounded-xl cursor-pointer">
+          <label id="dsSaveSigFutureWrap" class="hidden" style="display:none;">
             <input id="dsChkSaveSigFuture" type="checkbox" checked class="mt-0.5" />
-            <span><b>💾 Lưu chữ ký này để sử dụng về sau:</b> Hệ thống ghi nhớ chữ ký của bạn cho các đợt đăng ký tạm trú tiếp theo để không phải ký lại từ đầu.</span>
           </label>
 
           <label class="flex items-start gap-2.5 text-xs text-slate-700 bg-amber-50 border border-amber-200 p-3.5 rounded-xl cursor-pointer">
@@ -1243,12 +1242,16 @@
           <input id="exportOnlyVerified" type="checkbox" checked class="mt-1" />
           <span>Chỉ xuất các hồ sơ đã ở trạng thái <b>Kiểm tra xong / Đăng ký xong</b></span>
         </label>
+        <label class="flex items-start gap-2 text-sm text-blue-950 bg-blue-50 border border-blue-200 p-3 rounded-lg cursor-pointer">
+          <input id="exportIncludePdfs" type="checkbox" class="mt-1" />
+          <span>Xuất kèm <b>ZIP PDF tách riêng từng sinh viên</b> <span class="block text-xs text-blue-800 mt-0.5">⚡ Để trống (mặc định) để <b>chỉ xuất File Word tổng (.docx) siêu tốc</b> — nhanh gấp 10 lần!</span></span>
+        </label>
         <label class="flex items-start gap-2 text-sm text-emerald-900 bg-emerald-50 border border-emerald-200 p-3 rounded-lg cursor-pointer">
-          <input id="exportMarkRegistered" type="checkbox" class="mt-1" />
+          <input id="exportMarkRegistered" type="checkbox" class="mt-1" onchange="if(this.checked){document.getElementById('exportIncludePdfs').checked=true;}" />
           <span>Đồng thời chuyển sang trạng thái <b>Đã đăng ký xong</b> và gửi Email thông báo (kèm link PDF) cho sinh viên</span>
         </label>
         <p class="text-xs text-slate-500">
-          Hệ thống xuất: (1) <b>1 file Word tổng (.docx)</b> chuẩn lề & cỡ chữ Nghị định 30, chèn chữ ký Đại diện BQL vừa khít ô Chủ hộ + chữ ký Sinh viên vừa khít ô Người kê khai, và (2) <b>1 tệp ZIP chứa PDF tách riêng từng sinh viên</b>.
+          File <b>Word tổng (.docx)</b> tự động căn lề A4, cỡ chữ 13pt, giãn dòng 1,5 lines chuẩn Nghị định 30/2020/NĐ-CP và chèn sẵn chữ ký Chủ hộ + chữ ký Sinh viên.
         </p>
       </div>
       <div class="px-5 py-3 bg-slate-50 border-t flex justify-end gap-2">

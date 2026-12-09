@@ -1,3167 +1,4352 @@
 /**
  * ============================================================================
- * FRONTEND LOGIC (app.js) - HỆ THỐNG QUẢN LÝ CẤP THẺ NỘI TRÚ KTX LLQ 2026 (v4.0)
- * Hỗ trợ chạy trên GitHub + Cloudflare Pages (kết nối API Google Apps Script)
+ * HỆ THỐNG QUẢN LÝ & KÝ ĐIỆN TỬ PHIẾU ĐĂNG KÝ TẠM TRÚ (MẪU CT01)
+ * Frontend Application (app.js) — Tương thích GitHub & Cloudflare Pages + Google Apps Script
+ *
+ * HƯỚNG DẪN KẾT NỐI VỚI GOOGLE APPS SCRIPT KHI ĐƯA LÊN GITHUB / CLOUDFLARE:
+ *   1. Mở Google Apps Script chứa file Code.gs -> Chọn Triển khai (Deploy) -> Tùy chọn triển khai mới
+ *   2. Chọn loại: Ứng dụng web | Thực thi dưới tư cách: Tôi (Me) | Quyền truy cập: Bất kỳ ai (Anyone)
+ *   3. Sao chép URL Web App (có đuôi /exec) và dán thay thế vào hằng số GAS_API_URL ngay dòng dưới đây:
  * ============================================================================
  */
+const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbxee-fAsVgnySDvu5-nuPJ-ALCEEeqa0CYFWRHdvbtE01sr-uzRR62dm38_3M5kuFE1mQ/exec';
 
-// 👉 BƯỚC QUAN TRỌNG KHI ĐƯA LÊN GITHUB & CLOUDFLARE PAGES:
-// Dán đường dẫn Web App của Google Apps Script (có đuôi /exec) vào giữa cặp nháy đơn bên dưới.
-// Ví dụ: var GAS_API_URL = 'https://script.google.com/macros/s/AKfycbx.../exec';
-var GAS_API_URL = '';
-
-var IS_GAS_ENV = (typeof google !== 'undefined' && google && google.script && google.script.run);
-
-function safeGetStorage(key, fallback) {
-  try {
-    var v = localStorage.getItem(key);
-    return v !== null ? v : fallback;
-  } catch (e) {
-    return fallback;
-  }
+function isConfiguredGasApiUrl(url) {
+  const u = String(url || '').trim();
+  return /^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec$/i.test(u);
 }
 
+function safeGetStorage(key) {
+  try { return localStorage.getItem(key) || ''; } catch (e) { return ''; }
+}
 function safeSetStorage(key, val) {
   try { localStorage.setItem(key, val); } catch (e) {}
 }
-
 function safeRemoveStorage(key) {
   try { localStorage.removeItem(key); } catch (e) {}
 }
 
-function parseJsonSafe(raw, fallback) {
-  try { return raw ? JSON.parse(raw) : fallback; } catch (e) { return fallback; }
-}
-
-function normalizeMssvClient(mssv) {
-  return String(mssv || '').replace(/[\.\s\-]/g, '').toUpperCase().trim();
-}
-
-function getActiveGasApiUrl() {
-  var trimmed = String(GAS_API_URL || '').trim();
-  return trimmed;
-}
-
-function makeAvatarSvgDataUri(name, bgHex) {
-  var parts = String(name || 'SV').trim().split(/\s+/);
-  var initials = parts.length >= 2
-    ? (parts[parts.length - 2].charAt(0) + parts[parts.length - 1].charAt(0))
-    : String(name || 'SV').slice(0, 2);
-  initials = initials.toUpperCase();
-  var color = bgHex || '#1e40af';
-  var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="160" viewBox="0 0 120 160">' +
-    '<rect width="120" height="160" rx="12" fill="' + color + '"/>' +
-    '<circle cx="60" cy="54" r="23" fill="rgba(255,255,255,0.22)"/>' +
-    '<path d="M22 140c4-24 20-37 38-37s34 13 38 37" fill="rgba(255,255,255,0.22)"/>' +
-    '<text x="60" y="148" text-anchor="middle" fill="#ffffff" font-family="sans-serif" font-size="16" font-weight="700">' + initials + '</text>' +
-    '</svg>';
-  return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
-}
-
-var DEFAULT_CLIENT_MAIL_SETTINGS = {
-  ktxName: 'Ban Quản lý Ký túc xá Lạc Long Quân - Trường ĐHSP TP.HCM',
-  senderName: 'Ban Quản lý KTX Lạc Long Quân',
-  replyTo: '',
-  portalUrl: '',
-  useEmail1: true,
-  useEmail2: true,
-  useEmail3: true,
-  subjectTemplate: '[KTX LLQ] Thông báo nhận Thẻ Nội Trú năm 2026 - {{HO_TEN}} ({{MSSV}})',
-  bannerSubtitle: 'Ký túc xá Lạc Long Quân • Trường ĐHSP TP.HCM',
-  bannerTitle: 'THÔNG BÁO NHẬN THẺ NỘI TRÚ NĂM 2026',
-  greetingTemplate: 'Xin chào bạn {{HO_TEN}},',
-  bodyIntroTemplate: '{{TEN_KTX}} thông báo thẻ nội trú của bạn đã hoàn tất và sẵn sàng cấp phát tại Văn phòng Ban Quản lý.',
-  showStudentTable: true,
-  pickupLocation: 'Văn phòng Ban Quản lý Ký túc xá (Khu A)',
-  pickupHours: '07h30 – 11h30 và 13h30 – 17h00 (Thứ 2 đến Thứ 6)',
-  pickupNote: 'Vui lòng mang theo Thẻ sinh viên hoặc CCCD (và hoàn trả thẻ tạm nếu có) khi đến ký nhận.',
-  closingTemplate: 'Trân trọng,\n{{TEN_KTX}}'
-};
-
-var savedPageSize = parseInt(safeGetStorage('KTX_PAGE_SIZE', '20'), 10);
-if (isNaN(savedPageSize) || savedPageSize < 1 || savedPageSize > 100) savedPageSize = 20;
-
-var STATE = {
-  token: safeGetStorage('KTX_SESSION_TOKEN', ''),
-  user: parseJsonSafe(safeGetStorage('KTX_USER_INFO', ''), null),
-  activeStaffTab: 'LIST',
-  dashboard: null,
-  mailSettings: Object.assign({}, DEFAULT_CLIENT_MAIL_SETTINGS),
-  lastFocusedTemplateEl: null,
-  studentRecords: [],
-  selectedRows: {},
-  cashierSelectedRows: {},
-  notifySelectedRows: {},
-  previewEmailRowIndex: null,
-  editingStudentRow: null,
-  editingPhotoRow: null,
-  holdLookupTimer: null,
-  currentPage: 1,
-  pageSize: savedPageSize,
-  feeChart: null,
-  financeChart: null
-};
-
 // =========================================================================
-// DỮ LIỆU MẪU TƯƠNG TÁC (Dùng khi xem trước chưa gắn GAS_API_URL)
-// =========================================================================
-var DEMO_STUDENTS_SEED = [
-  { rowIndex: 5, stt: 2, mssv: '50.01.614.004', hoTen: 'Hoàng Thiên Ân', ngaySinh: '07/05/2006', phong: 'C206', nganh: 'Tâm lý học giáo dục', maThe: 'NT25-041', mddGoc: 'KTX261109418701048', linkAnh: '', theXe: 'S342', email1: 'hoangthienan0705@gmail.com', email2: '', email3: '5001614004@student.hcmue.edu.vn', mailLog: '', feeLog: '', isPaid: false, progressStage: 'OLD_CARD', progressLabel: 'Thẻ đang tồn (NT25-041)', isHoldMatch: true, holdCardCode: 'NT25-041' },
-  { rowIndex: 6, stt: 3, mssv: '52.01.101.002', hoTen: 'Lăng Thị Ngọc Anh', ngaySinh: '09/08/2007', phong: 'C005', nganh: 'Sư phạm Toán học', maThe: 'NTM002', mddGoc: 'KTX261109418701054', linkAnh: 'drive', theXe: 'S379', email1: 'ngocanh.ek2021@gmail.com', email2: 'ngocanh.ktx@gmail.com', email3: '5201101002@student.hcmue.edu.vn', mailLog: 'ĐÃ GỬI (02/12/2026 09:15 • 3 mail)', feeLog: 'ĐÃ THU 30.000đ (02/12/2026 - Chuyên viên Cấp thẻ)', isPaid: true, progressStage: 'PRINTED', progressLabel: 'Đã có thẻ • Chờ nhận' },
-  { rowIndex: 7, stt: 4, mssv: '52.01.101.003', hoTen: 'Lưu Bảo Anh', ngaySinh: '25/09/2008', phong: 'A205', nganh: 'Sư phạm Toán học', maThe: 'NTM003', mddGoc: 'KTX261109418701060', linkAnh: 'drive', theXe: '', email1: 'luubaoanh8.6@gmail.com', email2: 'baoanh.backup@gmail.com', email3: '5201101003@student.hcmue.edu.vn', mailLog: '', feeLog: 'ĐÃ THU 30.000đ (03/12/2026 - Chuyên viên Cấp thẻ)', isPaid: true, progressStage: 'PRINTED', progressLabel: 'Đã có thẻ • Chờ nhận' },
-  { rowIndex: 8, stt: 5, mssv: '52.01.101.004', hoTen: 'Trần Tuấn Anh', ngaySinh: '26/05/2008', phong: 'A406', nganh: 'Sư phạm Toán học', maThe: 'NTM004', mddGoc: 'KTX261109418701066', linkAnh: 'drive', theXe: '', email1: 'trantuananh.hg08@gmail.com', email2: 'tuananh.sp@gmail.com', email3: '5201101004@student.hcmue.edu.vn', mailLog: '', feeLog: '', isPaid: false, progressStage: 'PRINTED', progressLabel: 'Đã có thẻ • Chờ nhận' },
-  { rowIndex: 9, stt: 6, mssv: '52.01.101.016', hoTen: 'Nguyễn Văn Đạt', ngaySinh: '30/01/2008', phong: 'A405', nganh: 'Sư phạm Toán học', maThe: 'NTM005', mddGoc: 'KTX261109418701084', linkAnh: 'drive', theXe: 'T345', email1: 'datnguyenvan2008@gmail.com', email2: '', email3: '5201101016@student.hcmue.edu.vn', mailLog: '', feeLog: 'ĐÃ THU 30.000đ (04/12/2026 - Quản trị viên Hệ thống)', isPaid: true, progressStage: 'WAITING_PRINT', progressLabel: 'Đang làm thẻ' },
-  { rowIndex: 10, stt: 7, mssv: '52.01.101.021', hoTen: 'Thạch Thị Bé Dung', ngaySinh: '02/01/2007', phong: 'B408', nganh: 'Sư phạm Toán học', maThe: 'NTM006', mddGoc: 'KTX261109418701090', linkAnh: 'drive', theXe: '', email1: 'thachthibedung0201@gmail.com', email2: '', email3: '5201101021@student.hcmue.edu.vn', mailLog: '', feeLog: 'ĐÃ THU 30.000đ (05/12/2026 - Chuyên viên Cấp thẻ)', isPaid: true, progressStage: 'PRINTED', progressLabel: 'Đã có thẻ • Chờ nhận' },
-  { rowIndex: 11, stt: 8, mssv: '52.01.101.034', hoTen: 'Mai Thanh Hằng', ngaySinh: '16/06/2008', phong: 'E410', nganh: 'Sư phạm Toán học', maThe: 'NTM007', mddGoc: 'KTX261109418701096', linkAnh: 'drive', theXe: '', email1: 'maihangbt2008@gmail.com', email2: '', email3: '5201101034@student.hcmue.edu.vn', mailLog: '', feeLog: '', isPaid: false, progressStage: 'WAITING_PRINT', progressLabel: 'Đang làm thẻ' },
-  { rowIndex: 12, stt: 9, mssv: '52.01.101.039', hoTen: 'Nguyễn Việt Hoàng', ngaySinh: '24/10/2008', phong: 'A408', nganh: 'Sư phạm Toán học', maThe: 'NTM008', mddGoc: 'KTX261109418701102', linkAnh: 'drive', theXe: '', email1: 'viethoang2008ntkh@gmail.com', email2: '', email3: '5201101039@student.hcmue.edu.vn', mailLog: '', feeLog: 'ĐÃ THU 30.000đ (05/12/2026 - Chuyên viên Cấp thẻ)', isPaid: true, progressStage: 'WAITING_PRINT', progressLabel: 'Đang làm thẻ' },
-  { rowIndex: 13, stt: 10, mssv: '52.01.101.040', hoTen: 'Nguyễn Hồ Thu Hồng', ngaySinh: '16/04/2008', phong: 'B407', nganh: 'Sư phạm Toán học', maThe: 'NTM009', mddGoc: 'KTX261109418701108', linkAnh: 'drive', theXe: 'S386', email1: 'hongnguyen.16041998@gmail.com', email2: '', email3: '5201101040@student.hcmue.edu.vn', mailLog: 'ĐÃ GỬI (02/12/2026 10:00 • 2 mail)', feeLog: 'ĐÃ THU 30.000đ (02/12/2026 - Quản trị viên Hệ thống)', isPaid: true, progressStage: 'DELIVERED', progressLabel: 'ĐÃ TRẢ THẺ (02/12/2026)' },
-  { rowIndex: 14, stt: 11, mssv: '52.01.101.050', hoTen: 'Phương Thị Huyền', ngaySinh: '27/03/2007', phong: 'A010', nganh: 'Sư phạm Toán học', maThe: 'NTM010', mddGoc: 'KTX261109418701114', linkAnh: 'drive', theXe: '', email1: 'phuonghuyen2732007@gmail.com', email2: '', email3: '5201101050@student.hcmue.edu.vn', mailLog: '', feeLog: 'ĐÃ THU 30.000đ (06/12/2026 - Chuyên viên Cấp thẻ)', isPaid: true, progressStage: 'PRINTED', progressLabel: 'Đã có thẻ • Chờ nhận' },
-  { rowIndex: 15, stt: 12, mssv: '52.01.101.072', hoTen: 'Trần Tùng Lâm', ngaySinh: '13/04/2008', phong: 'A301', nganh: 'Sư phạm Toán học', maThe: 'NTM011', mddGoc: 'KTX261109418701120', linkAnh: '', theXe: '', email1: 'trantunglam049@gmail.com', email2: '', email3: '5201101072@student.hcmue.edu.vn', mailLog: '', feeLog: '', isPaid: false, progressStage: 'PENDING_APPROVAL', progressLabel: 'Chờ duyệt hồ sơ' },
-  { rowIndex: 16, stt: 13, mssv: '52.01.104.012', hoTen: 'Đặng Ngọc Minh Châu', ngaySinh: '19/02/2008', phong: 'C302', nganh: 'Sư phạm Ngữ văn', maThe: 'NTM012', mddGoc: 'KTX261109418701126', linkAnh: 'drive', theXe: 'S118', email1: 'minhchau1902@gmail.com', email2: '', email3: '5201104012@student.hcmue.edu.vn', mailLog: '', feeLog: '', isPaid: false, progressStage: 'PRINTED', progressLabel: 'Đã có thẻ • Chờ nhận' },
-  { rowIndex: 17, stt: 14, mssv: '52.01.104.025', hoTen: 'Võ Hoàng Gia Huy', ngaySinh: '11/11/2008', phong: 'A109', nganh: 'Sư phạm Tiếng Anh', maThe: 'NTM013', mddGoc: 'KTX261109418701132', linkAnh: 'drive', theXe: '', email1: 'giahuy.vo08@gmail.com', email2: '', email3: '5201104025@student.hcmue.edu.vn', mailLog: '', feeLog: 'ĐÃ THU 30.000đ (06/12/2026 - Chuyên viên Cấp thẻ)', isPaid: true, progressStage: 'WAITING_PRINT', progressLabel: 'Đang làm thẻ' },
-  { rowIndex: 18, stt: 15, mssv: '52.01.103.008', hoTen: 'Bùi Thị Khánh Linh', ngaySinh: '04/07/2008', phong: 'B210', nganh: 'Giáo dục Tiểu học', maThe: 'NTM014', mddGoc: 'KTX261109418701138', linkAnh: 'drive', theXe: 'S209', email1: 'khanhlinh.bui@gmail.com', email2: '', email3: '5201103008@student.hcmue.edu.vn', mailLog: '', feeLog: '', isPaid: false, progressStage: 'PENDING_APPROVAL', progressLabel: 'Chờ duyệt hồ sơ' },
-  { rowIndex: 19, stt: 16, mssv: '52.01.103.019', hoTen: 'Lý Quốc Khánh', ngaySinh: '02/09/2007', phong: 'A312', nganh: 'Sư phạm Vật lý', maThe: 'NTM015', mddGoc: 'KTX261109418701144', linkAnh: 'drive', theXe: '', email1: 'quockhanh.ly@gmail.com', email2: '', email3: '5201103019@student.hcmue.edu.vn', mailLog: 'ĐÃ GỬI (07/12/2026 08:30 • 2 mail)', feeLog: 'ĐÃ THU 30.000đ (07/12/2026 - Chuyên viên Cấp thẻ)', isPaid: true, progressStage: 'DELIVERED', progressLabel: 'ĐÃ TRẢ THẺ (07/12/2026)' },
-  { rowIndex: 20, stt: 17, mssv: '52.01.106.031', hoTen: 'Phan Ngọc Bảo Trâm', ngaySinh: '22/12/2008', phong: 'E204', nganh: 'Giáo dục Mầm non', maThe: 'NTM016', mddGoc: 'KTX261109418701150', linkAnh: 'drive', theXe: '', email1: 'baotram.phan@gmail.com', email2: '', email3: '5201106031@student.hcmue.edu.vn', mailLog: '', feeLog: '', isPaid: false, progressStage: 'PRINTED', progressLabel: 'Đã có thẻ • Chờ nhận' },
-  { rowIndex: 21, stt: 18, mssv: '52.01.102.014', hoTen: 'Trịnh Minh Quân', ngaySinh: '15/03/2008', phong: 'A208', nganh: 'Công nghệ thông tin', maThe: 'NTM017', mddGoc: 'KTX261109418701156', linkAnh: 'drive', theXe: 'T102', email1: 'minhquan.cntt@gmail.com', email2: '', email3: '5201102014@student.hcmue.edu.vn', mailLog: '', feeLog: 'ĐÃ THU 30.000đ (07/12/2026 - Chuyên viên Cấp thẻ)', isPaid: true, progressStage: 'PRINTED', progressLabel: 'Đã có thẻ • Chờ nhận' },
-  { rowIndex: 22, stt: 19, mssv: '52.01.105.027', hoTen: 'Ngô Phương Thảo', ngaySinh: '08/08/2007', phong: 'C401', nganh: 'Sư phạm Hóa học', maThe: 'NTM018', mddGoc: 'KTX261109418701162', linkAnh: 'drive', theXe: '', email1: 'phuongthao.ngo@gmail.com', email2: '', email3: '5201105027@student.hcmue.edu.vn', mailLog: '', feeLog: '', isPaid: false, progressStage: 'WAITING_PRINT', progressLabel: 'Đang làm thẻ' },
-  { rowIndex: 23, stt: 20, mssv: '52.01.107.005', hoTen: 'Đỗ Tuấn Kiệt', ngaySinh: '29/01/2008', phong: 'A410', nganh: 'Sư phạm Lịch sử', maThe: 'NTM019', mddGoc: 'KTX261109418701168', linkAnh: 'drive', theXe: '', email1: 'tuankiet.do@gmail.com', email2: '', email3: '5201107005@student.hcmue.edu.vn', mailLog: '', feeLog: '', isPaid: false, progressStage: 'PENDING_APPROVAL', progressLabel: 'Chờ duyệt hồ sơ' },
-  { rowIndex: 24, stt: 21, mssv: '52.01.108.044', hoTen: 'Huỳnh Ngọc Yến Nhi', ngaySinh: '17/10/2008', phong: 'B105', nganh: 'Sư phạm Địa lý', maThe: 'NTM020', mddGoc: 'KTX261109418701174', linkAnh: 'drive', theXe: 'S410', email1: 'yennhi.huynh@gmail.com', email2: '', email3: '5201108044@student.hcmue.edu.vn', mailLog: '', feeLog: 'ĐÃ THU 30.000đ (08/12/2026 - Quản trị viên Hệ thống)', isPaid: true, progressStage: 'PRINTED', progressLabel: 'Đã có thẻ • Chờ nhận' },
-  { rowIndex: 25, stt: 22, mssv: '52.01.109.011', hoTen: 'Lê Hoàng Nam', ngaySinh: '05/06/2007', phong: 'D202', nganh: 'Giáo dục Thể chất', maThe: 'NTM021', mddGoc: 'KTX261109418701180', linkAnh: 'drive', theXe: '', email1: 'hoangnam.le@gmail.com', email2: '', email3: '5201109011@student.hcmue.edu.vn', mailLog: '', feeLog: '', isPaid: false, progressStage: 'WAITING_PRINT', progressLabel: 'Đang làm thẻ' },
-  { rowIndex: 26, stt: 23, mssv: '52.01.104.053', hoTen: 'Châu Mỹ Duyên', ngaySinh: '12/04/2008', phong: 'E306', nganh: 'Ngôn ngữ Trung Quốc', maThe: 'NTM022', mddGoc: 'KTX261109418701186', linkAnh: 'drive', theXe: '', email1: 'myduyen.chau@gmail.com', email2: '', email3: '5201104053@student.hcmue.edu.vn', mailLog: '', feeLog: '', isPaid: false, progressStage: 'PRINTED', progressLabel: 'Đã có thẻ • Chờ nhận' },
-  { rowIndex: 27, stt: 24, mssv: '52.01.101.089', hoTen: 'Trương Gia Bảo', ngaySinh: '21/09/2008', phong: 'A105', nganh: 'Sư phạm Toán học', maThe: 'NTM023', mddGoc: 'KTX261109418701192', linkAnh: 'drive', theXe: 'T221', email1: 'giabao.truong@gmail.com', email2: '', email3: '5201101089@student.hcmue.edu.vn', mailLog: 'ĐÃ GỬI (08/12/2026 09:00 • 2 mail)', feeLog: 'ĐÃ THU 30.000đ (08/12/2026 - Chuyên viên Cấp thẻ)', isPaid: true, progressStage: 'DELIVERED', progressLabel: 'ĐÃ TRẢ THẺ (08/12/2026)' },
-  { rowIndex: 28, stt: 25, mssv: '52.01.106.062', hoTen: 'Nguyễn Ngọc Thiên Kim', ngaySinh: '30/11/2008', phong: 'C210', nganh: 'Giáo dục Tiểu học', maThe: 'NTM024', mddGoc: 'KTX261109418701198', linkAnh: '', theXe: '', email1: 'thienkim.nguyen@gmail.com', email2: '', email3: '5201106062@student.hcmue.edu.vn', mailLog: '', feeLog: '', isPaid: false, progressStage: 'PENDING_APPROVAL', progressLabel: 'Chờ duyệt hồ sơ' }
-];
+    // STATE & HẰNG SỐ TRẠNG THÁI
+    // =========================================================================
+    const IS_GAS_ENV = (typeof google !== 'undefined' && google.script && google.script.run);
 
-var PALETTE_COLORS = ['#0f3d75', '#1d4ed8', '#0284c7', '#0f766e', '#4338ca', '#7c3aed', '#be185d', '#b45309', '#15803d', '#334155'];
-DEMO_STUDENTS_SEED.forEach(function(item, idx) {
-  item.thumbUrl = makeAvatarSvgDataUri(item.hoTen, PALETTE_COLORS[idx % PALETTE_COLORS.length]);
-});
+    const STATE = {
+      token: safeGetStorage('ktx_ct01_token'),
+      loginAuthMode: 'GMAIL_OTP',
+      otpEmailPending: '',
+      otpResendTimerId: null,
+      otpCooldownLeft: 0,
+      user: null,
+      config: {},
+      students: [],
+      batches: [],
+      registrations: [],
+      users: [],
+      selectedStudentIds: new Set(),
+      batchExcelRows: [],
+      activeSignReg: null,
+      signModalMode: 'STUDENT',
+      finalSignatureDataUrl: '',
+      uploadedImageObj: null,
+      headUploadedImgObj: null,
+      pendingHeadSigBase64: '',
+      clearHeadSigFlag: false,
+      savedHeadSignatures: [],
+      studentSavedSig: null,
+      showStudentSavedSigPreview: false,
+      activeVaultStudent: null,
+      activeModalSavedSigUrl: '',
+      // Trạng thái màn hình ký trực tiếp qua link mã hóa (không cần đăng nhập)
+      directSignToken: '',
+      directReg: null,
+      directSavedSig: null,
+      directSigDataUrl: '',
+      directUploadedImg: null,
+      pendingLoginRegId: '',
+      pendingBootstrap: null,
+      showDirectSubmittedSig: false,
+      autoSyncTimerId: null,
+      isSyncing: false
+    };
 
-var DEMO_DB = {
-  ktxName: 'Ban Quản lý Ký túc xá Lạc Long Quân - Trường ĐHSP TP.HCM',
-  pickupLocation: 'Văn phòng Ban Quản lý Ký túc xá (Khu A)',
-  pickupHours: '07h30 – 11h30 và 13h30 – 17h00 (Thứ 2 đến Thứ 6)',
-  mailSettings: Object.assign({}, DEFAULT_CLIENT_MAIL_SETTINGS),
-  legacySheetRemoved: true,
-  quota: 96,
-  students: DEMO_STUDENTS_SEED,
-  holdCards: [
-    { rowIndex: 2, mssv: '51.01.104.088', normMssv: '5101104088', hoTen: 'Phạm Minh Khôi', phong: 'B304', maTheTon: 'NT25-088', note: 'Thẻ tồn đợt HK1 chưa đến nhận', dateAdded: '25/11/2026', status: 'ĐANG TỒN', isClaimed: false },
-    { rowIndex: 3, mssv: '50.01.701.019', normMssv: '5001701019', hoTen: 'Lê Thảo Nguyên', phong: 'C108', maTheTon: 'NT25-112', note: 'Đã in đợt 2 - Lưu tủ Văn phòng Khu A', dateAdded: '26/11/2026', status: 'ĐANG TỒN', isClaimed: false },
-    { rowIndex: 4, mssv: '50.01.614.004', normMssv: '5001614004', hoTen: 'Hoàng Thiên Ân', phong: 'C206', maTheTon: 'NT25-041', note: 'Thẻ cũ tồn tại Văn phòng', dateAdded: '28/11/2026', status: 'ĐANG TỒN', isClaimed: false },
-    { rowIndex: 5, mssv: '49.01.103.045', normMssv: '4901103045', hoTen: 'Đinh Quốc Bảo', phong: 'A214', maTheTon: 'NT25-019', note: 'Đã liên hệ nhận thẻ tồn', dateAdded: '20/11/2026', status: 'ĐÃ TRẢ THẺ TỒN (04/12/2026)', isClaimed: true }
-  ],
-  expenses: [
-    { rowIndex: 2, code: 'CP001', date: '28/11/2026', category: 'Phôi thẻ nhựa PVC', detail: 'Phôi thẻ nhựa PVC trắng (lô đầu)', qty: 1, unitPrice: 65000, amount: 65000, recorder: 'Quản trị viên Hệ thống', note: 'HĐ0021' },
-    { rowIndex: 3, code: 'CP002', date: '30/11/2026', category: 'Bao đựng thẻ & Dây đeo', detail: 'Bao nhựa đứng & dây đeo in logo KTX', qty: 15, unitPrice: 3000, amount: 45000, recorder: 'Chuyên viên Cấp thẻ', note: 'HĐ0025' }
-  ],
-  authUsers: [
-    { rowIndex: 2, username: 'admin@ktx.edu.vn', password: '••••••••', fullName: 'Quản trị viên Hệ thống', role: 'ADMIN', status: 'ACTIVE' },
-    { rowIndex: 3, username: 'chuyenvien@ktx.edu.vn', password: '••••••••', fullName: 'Chuyên viên Cấp thẻ', role: 'STAFF', status: 'ACTIVE' }
-  ]
-};
+    const STATUS_META = {
+      CHO_KY: { label: 'Chờ sinh viên ký', cls: 'bg-slate-100 text-slate-700' },
+      DA_GUI: { label: 'Đã ký gửi - Chờ kiểm tra', cls: 'bg-blue-100 text-blue-800' },
+      THU_HOI: { label: 'SV đã thu hồi', cls: 'bg-amber-100 text-amber-800' },
+      YEU_CAU_BO_SUNG: { label: 'Trả lại - Chờ ký lại', cls: 'bg-red-100 text-red-700' },
+      DU_HO_SO: { label: 'Đã kiểm tra xong', cls: 'bg-sky-100 text-sky-800' },
+      DA_DANG_KY: { label: 'Đã đăng ký xong', cls: 'bg-emerald-100 text-emerald-800' }
+    };
 
-function stageToLabel(stage) {
-  var map = {
-    PENDING_APPROVAL: 'Chờ duyệt hồ sơ',
-    WAITING_PRINT: 'Đang làm thẻ',
-    PRINTED: 'Đã có thẻ • Chờ nhận',
-    DELIVERED: 'ĐÃ TRẢ THẺ (08/12/2026)',
-    OLD_CARD: 'Thẻ đang tồn'
-  };
-  return map[stage] || stage;
-}
+    const MAIL_TYPE_LABELS = {
+      INVITE_SIGN: 'Đã gửi mail mời ký',
+      SIGNED_OK: 'Đã gửi mail xác nhận đã ký',
+      RETURNED: 'Đã gửi mail yêu cầu ký lại',
+      CHECKED_OK: 'Đã gửi mail Kiểm tra xong',
+      REGISTERED_OK: 'Đã gửi mail Đăng ký xong'
+    };
 
-function getDemoActiveHoldMap() {
-  var map = {};
-  DEMO_DB.holdCards.forEach(function(h) {
-    if (!h.isClaimed && h.normMssv) map[h.normMssv] = h;
-  });
-  return map;
-}
-
-function buildDemoDashboard() {
-  var holdMap = getDemoActiveHoldMap();
-  var st = {
-    total: DEMO_DB.students.length,
-    pendingApproval: 0,
-    waitingPrint: 0,
-    readyForPickup: 0,
-    readyUnmailed: 0,
-    mailed: 0,
-    delivered: 0,
-    oldCard: 0,
-    holdInventoryActive: Object.keys(holdMap).length,
-    paidCount: 0,
-    unpaidCount: 0,
-    totalRevenue: 0,
-    expectedUnpaidRevenue: 0,
-    totalExpense: 0,
-    netBalance: 0
-  };
-
-  DEMO_DB.students.forEach(function(s) {
-    var norm = normalizeMssvClient(s.mssv);
-    var holdItem = holdMap[norm];
-    s.isHoldMatch = Boolean(holdItem) || s.progressStage === 'OLD_CARD';
-    s.holdCardCode = holdItem ? holdItem.maTheTon : (s.holdCardCode || '');
-    s.holdCardNote = holdItem ? holdItem.note : (s.holdCardNote || '');
-    if (holdItem && s.progressStage === 'PENDING_APPROVAL') {
-      s.progressStage = 'OLD_CARD';
-      s.progressLabel = 'Thẻ đang tồn (' + (holdItem.maTheTon || 'Kho VP') + ')';
+    // =========================================================================
+    // ADAPTER GỌI GOOGLE APPS SCRIPT + BẢN XEM TRƯỚC TƯƠNG TÁC (KHI MỞ NGOÀI GAS)
+    // =========================================================================
+    function getActiveGasApiEndpoint() {
+      const configured = normalizePublicExecUrlClient(GAS_API_URL);
+      if (isConfiguredGasApiUrl(configured)) return configured;
+      if (typeof window !== 'undefined' && window.CT01_GAS_API_URL) {
+        const winUrl = normalizePublicExecUrlClient(window.CT01_GAS_API_URL);
+        if (isConfiguredGasApiUrl(winUrl)) return winUrl;
+      }
+      return '';
     }
 
-    var isMailed = Boolean(s.mailLog && s.mailLog.toUpperCase().indexOf('ĐÃ GỬI') === 0);
-    if (s.progressStage === 'PENDING_APPROVAL') st.pendingApproval++;
-    if (s.progressStage === 'WAITING_PRINT') st.waitingPrint++;
-    if (s.progressStage === 'PRINTED') {
-      st.readyForPickup++;
-      if (!isMailed) st.readyUnmailed++;
-    }
-    if (s.progressStage === 'DELIVERED') st.delivered++;
-    if (s.progressStage === 'OLD_CARD') st.oldCard++;
-    if (isMailed) st.mailed++;
-    if (s.isPaid) st.paidCount++; else st.unpaidCount++;
-  });
-
-  var expTotal = 0;
-  DEMO_DB.expenses.forEach(function(e) { expTotal += Number(e.amount) || 0; });
-  st.totalRevenue = st.paidCount * 30000;
-  st.expectedUnpaidRevenue = st.unpaidCount * 30000;
-  st.totalExpense = expTotal;
-  st.netBalance = st.totalRevenue - st.totalExpense;
-
-  return {
-    user: STATE.user,
-    cardFee: 30000,
-    ktxName: DEMO_DB.mailSettings.ktxName || DEMO_DB.ktxName,
-    pickupLocation: DEMO_DB.mailSettings.pickupLocation || DEMO_DB.pickupLocation,
-    pickupHours: DEMO_DB.mailSettings.pickupHours || DEMO_DB.pickupHours,
-    mailSettings: Object.assign({}, DEMO_DB.mailSettings),
-    holdCards: DEMO_DB.holdCards.slice(),
-    printSheetRemoved: DEMO_DB.legacySheetRemoved,
-    quota: DEMO_DB.quota,
-    stats: st,
-    students: DEMO_DB.students,
-    expenses: DEMO_DB.expenses
-  };
-}
-
-// =========================================================================
-// CẦU NỐI GỌI SERVER: CLOUDFLARE FETCH API / APPS SCRIPT / DEMO MODE
-// =========================================================================
-function callServer(fnName, args, onSuccess, onError) {
-  var apiUrl = getActiveGasApiUrl();
-
-  // 1. Chế độ chạy độc lập trên Cloudflare Pages / Tên miền riêng qua JSON-RPC POST
-  if (apiUrl) {
-    try {
-      fetch(apiUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: fnName, args: args || [] })
-      })
-        .then(function(resp) {
-          if (!resp.ok) throw new Error('Lỗi kết nối máy chủ API (' + resp.status + ')');
-          return resp.json();
-        })
-        .then(function(json) {
-          if (!json || json.ok === false) {
-            throw new Error((json && json.error) ? json.error : 'Phản hồi API không hợp lệ.');
-          }
-          if (onSuccess) onSuccess(json.data);
-        })
-        .catch(function(err) {
-          showLoader(false);
-          showToast((err && err.message) ? err.message : String(err), 'error');
-          if (onError) onError(err);
+    async function runGAS(fnName, ...args) {
+      // 1. Khi mở trực tiếp từ HtmlService bên trong Google Apps Script
+      if (IS_GAS_ENV) {
+        return new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(res => resolve(res))
+            .withFailureHandler(err => reject(new Error(err && err.message ? err.message : String(err))))
+            [fnName](...args);
         });
-    } catch (syncErr) {
-      showLoader(false);
-      showToast(syncErr.message || String(syncErr), 'error');
-      if (onError) onError(syncErr);
-    }
-    return;
-  }
-
-  // 2. Chế độ chạy trực tiếp bên trong Google Apps Script HtmlService
-  if (IS_GAS_ENV) {
-    var runner = google.script.run
-      .withSuccessHandler(function(res) { if (onSuccess) onSuccess(res); })
-      .withFailureHandler(function(err) {
-        showLoader(false);
-        showToast((err && err.message) ? err.message : String(err), 'error');
-        if (onError) onError(err);
-      });
-    runner[fnName].apply(runner, args || []);
-    return;
-  }
-
-  // 3. Chế độ Xem trước Tương tác (Canvas / Local Preview)
-  setTimeout(function() {
-    try {
-      var res = handleDemoCall(fnName, args || []);
-      if (onSuccess) onSuccess(res);
-    } catch (err) {
-      showLoader(false);
-      showToast(err.message || String(err), 'error');
-      if (onError) onError(err);
-    }
-  }, 150);
-}
-
-function handleDemoCall(fn, args) {
-  if (fn === 'loginSystem') {
-    var p = args[0] || {};
-    if (p.loginType === 'STAFF_ADMIN') {
-      var u = String(p.username || '').trim().toLowerCase();
-      var pw = String(p.password || '').trim();
-      if ((u === 'admin@ktx.edu.vn' && pw === 'admin123') || u === 'admin') {
-        return { success: true, token: 'demo-admin', user: { role: 'ADMIN', username: 'admin@ktx.edu.vn', fullName: 'Quản trị viên Hệ thống' } };
       }
-      if ((u === 'chuyenvien@ktx.edu.vn' && pw === 'ktx2026') || u === 'staff') {
-        return { success: true, token: 'demo-staff', user: { role: 'STAFF', username: 'chuyenvien@ktx.edu.vn', fullName: 'Chuyên viên Cấp thẻ' } };
-      }
-      return { success: false, message: 'Thử đăng nhập với admin@ktx.edu.vn / admin123' };
-    } else {
-      var normM = normalizeMssvClient(p.mssv);
-      var found = DEMO_DB.students.find(function(s) {
-        return normalizeMssvClient(s.mssv) === normM;
-      }) || DEMO_DB.students[1];
-      return {
-        success: true,
-        token: 'demo-stu',
-        user: { role: 'STUDENT', mssv: found.mssv, fullName: found.hoTen, email: p.email || found.email3 || found.email1 }
-      };
-    }
-  }
 
-  if (fn === 'checkHoldCardPublic') {
-    var normCheck = normalizeMssvClient(args[0]);
-    if (!normCheck || normCheck.length < 4) return { isHold: false };
-    var hMap = getDemoActiveHoldMap();
-    if (hMap[normCheck]) {
-      var hRec = hMap[normCheck];
-      return {
-        isHold: true,
-        mssv: hRec.mssv,
-        hoTen: hRec.hoTen,
-        phong: hRec.phong,
-        maTheTon: hRec.maTheTon || 'Thẻ tồn kho',
-        note: hRec.note || 'Đang lưu tại Văn phòng KTX'
-      };
-    }
-    var sOld = DEMO_DB.students.find(function(x) {
-      return normalizeMssvClient(x.mssv) === normCheck && x.progressStage === 'OLD_CARD';
-    });
-    if (sOld) {
-      return {
-        isHold: true,
-        mssv: sOld.mssv,
-        hoTen: sOld.hoTen,
-        phong: sOld.phong,
-        maTheTon: sOld.maThe || 'Thẻ tồn',
-        note: 'Đang tồn trên danh sách thẻ 2026'
-      };
-    }
-    return { isHold: false };
-  }
-
-  if (fn === 'getStaffDashboardData') return buildDemoDashboard();
-
-  if (fn === 'getStudentPortalData') {
-    var stuMssv = STATE.user && STATE.user.mssv ? STATE.user.mssv : '52.01.101.002';
-    var matched = DEMO_DB.students.filter(function(s) {
-      return normalizeMssvClient(s.mssv) === normalizeMssvClient(stuMssv);
-    });
-    if (matched.length === 0) matched = [DEMO_DB.students[1]];
-    return {
-      user: STATE.user,
-      cardFee: 30000,
-      ktxName: DEMO_DB.ktxName,
-      pickupLocation: DEMO_DB.pickupLocation,
-      pickupHours: DEMO_DB.pickupHours,
-      records: matched
-    };
-  }
-
-  if (fn === 'updateCardProgress') {
-    var item = DEMO_DB.students.find(function(x) { return x.rowIndex === Number(args[1]); });
-    if (item) {
-      item.progressStage = args[2];
-      item.progressLabel = stageToLabel(args[2]);
-    }
-    return { success: true, message: 'Đã cập nhật trạng thái hồ sơ thẻ!' };
-  }
-
-  if (fn === 'batchUpdateCardProgress') {
-    var rList = args[1] || [];
-    var stNew = args[2];
-    var cnt = 0;
-    DEMO_DB.students.forEach(function(s) {
-      if (rList.indexOf(s.rowIndex) !== -1) {
-        s.progressStage = stNew;
-        s.progressLabel = stageToLabel(stNew);
-        cnt++;
-      }
-    });
-    return { success: true, message: 'Đã cập nhật trạng thái cho ' + cnt + ' hồ sơ đã chọn!' };
-  }
-
-  if (fn === 'toggleCardFeeStatus') {
-    var target = DEMO_DB.students.find(function(x) { return x.rowIndex === Number(args[1]); });
-    if (target) {
-      target.isPaid = Boolean(args[2]);
-      var actor = STATE.user ? STATE.user.fullName : 'Cán bộ';
-      target.feeLog = target.isPaid ? ('ĐÃ THU 30.000đ (08/12/2026 - ' + actor + ')') : '';
-    }
-    return { success: true, message: args[2] ? 'Đã ghi nhận thu 30.000đ lệ phí làm thẻ!' : 'Đã hoàn tác trạng thái thu lệ phí.' };
-  }
-
-  if (fn === 'batchToggleCardFeeStatus') {
-    var feeRows = args[1] || [];
-    var setP = Boolean(args[2]);
-    var actorName = STATE.user ? STATE.user.fullName : 'Cán bộ';
-    var cFee = 0;
-    DEMO_DB.students.forEach(function(s) {
-      if (feeRows.indexOf(s.rowIndex) !== -1) {
-        s.isPaid = setP;
-        s.feeLog = setP ? ('ĐÃ THU 30.000đ (08/12/2026 - ' + actorName + ')') : '';
-        cFee++;
-      }
-    });
-    return {
-      success: true,
-      message: setP
-        ? ('Đã đánh dấu Đã thanh toán 30.000đ cho ' + cFee + ' sinh viên!')
-        : ('Đã hoàn tác trạng thái thanh toán cho ' + cFee + ' sinh viên.')
-    };
-  }
-
-  if (fn === 'updateStudentRecord') {
-    var recEdit = DEMO_DB.students.find(function(x) { return x.rowIndex === Number(args[1]); });
-    var fdEdit = args[2] || {};
-    if (!fdEdit.hoTen || !fdEdit.mssv || !fdEdit.phong) {
-      throw new Error('Họ tên, MSSV và Phòng nội trú không được để trống.');
-    }
-    if (recEdit) {
-      recEdit.hoTen = fdEdit.hoTen.trim();
-      recEdit.mssv = fdEdit.mssv.trim();
-      recEdit.ngaySinh = (fdEdit.ngaySinh || '').trim();
-      recEdit.phong = fdEdit.phong.trim().toUpperCase();
-      recEdit.nganh = (fdEdit.nganh || '').trim();
-      if (fdEdit.maThe) recEdit.maThe = fdEdit.maThe.trim().toUpperCase();
-      recEdit.theXe = (fdEdit.theXe || '').trim().toUpperCase();
-      recEdit.email1 = (fdEdit.email1 || '').trim();
-      recEdit.email2 = (fdEdit.email2 || '').trim();
-      recEdit.email3 = (fdEdit.email3 || '').trim();
-    }
-    return { success: true, message: 'Đã lưu thông tin hồ sơ của ' + fdEdit.hoTen + '!' };
-  }
-
-  if (fn === 'addHoldCardsBulk') {
-    var pl = args[1] || {};
-    var parsedEntries = [];
-    if (pl.rawLines) {
-      var defNote = String(pl.defaultNote || 'Thẻ tồn tại Văn phòng').trim();
-      String(pl.rawLines).split(/\r?\n/).forEach(function(line) {
-        var tr = line.trim();
-        if (!tr) return;
-        var pts = tr.split(/\t|\||;/);
-        if (pts.length === 1 && tr.indexOf(',') !== -1) pts = tr.split(',');
-        var mVal = String(pts[0] || '').trim();
-        if (!mVal || mVal.toLowerCase() === 'mssv') return;
-        parsedEntries.push({
-          mssv: mVal,
-          hoTen: String(pts[1] || '').trim(),
-          phong: String(pts[2] || '').trim().toUpperCase(),
-          maTheTon: String(pts[3] || '').trim().toUpperCase(),
-          note: String(pts[4] || defNote).trim()
-        });
-      });
-    } else if (pl.mssv) {
-      parsedEntries.push({
-        mssv: String(pl.mssv).trim(),
-        hoTen: String(pl.hoTen || '').trim(),
-        phong: String(pl.phong || '').trim().toUpperCase(),
-        maTheTon: String(pl.maTheTon || '').trim().toUpperCase(),
-        note: String(pl.note || 'Thẻ tồn tại Văn phòng').trim()
-      });
-    }
-    if (parsedEntries.length === 0) throw new Error('Vui lòng nhập ít nhất 1 Mã số sinh viên tồn thẻ.');
-    var addC = 0, updC = 0;
-    parsedEntries.forEach(function(en) {
-      var nm = normalizeMssvClient(en.mssv);
-      var ex = DEMO_DB.holdCards.find(function(h) { return h.normMssv === nm; });
-      if (ex) {
-        ex.mssv = en.mssv;
-        if (en.hoTen) ex.hoTen = en.hoTen;
-        if (en.phong) ex.phong = en.phong;
-        if (en.maTheTon) ex.maTheTon = en.maTheTon;
-        if (en.note) ex.note = en.note;
-        ex.status = 'ĐANG TỒN';
-        ex.isClaimed = false;
-        updC++;
-      } else {
-        DEMO_DB.holdCards.unshift({
-          rowIndex: Date.now() + Math.floor(Math.random() * 1000),
-          mssv: en.mssv,
-          normMssv: nm,
-          hoTen: en.hoTen,
-          phong: en.phong,
-          maTheTon: en.maTheTon || ('NT-TON' + (DEMO_DB.holdCards.length + 1)),
-          note: en.note,
-          dateAdded: '08/12/2026',
-          status: 'ĐANG TỒN',
-          isClaimed: false
-        });
-        addC++;
-      }
-    });
-    return {
-      success: true,
-      message: 'Đã lưu danh sách thẻ tồn: Thêm mới ' + addC + ' MSSV' + (updC > 0 ? ', Cập nhật ' + updC + ' MSSV' : '') + '!'
-    };
-  }
-
-  if (fn === 'markHoldCardClaimed') {
-    var hRow = DEMO_DB.holdCards.find(function(h) { return h.rowIndex === Number(args[1]); });
-    if (hRow) {
-      hRow.isClaimed = Boolean(args[2]);
-      hRow.status = hRow.isClaimed ? 'ĐÃ TRẢ THẺ TỒN (08/12/2026)' : 'ĐANG TỒN';
-    }
-    return {
-      success: true,
-      message: args[2] ? 'Đã xác nhận bàn giao thẻ tồn cho sinh viên!' : 'Đã chuyển lại trạng thái Đang tồn thẻ.'
-    };
-  }
-
-  if (fn === 'deleteHoldCardItem') {
-    DEMO_DB.holdCards = DEMO_DB.holdCards.filter(function(h) { return h.rowIndex !== Number(args[1]); });
-    return { success: true, message: 'Đã xóa MSSV khỏi danh sách tồn thẻ.' };
-  }
-
-  if (fn === 'addOperatingExpense') {
-    var pExp = args[1] || {};
-    var q = Number(pExp.qty) || 1;
-    var up = Number(pExp.unitPrice) || 0;
-    if (up <= 0) throw new Error('Vui lòng nhập đơn giá hợp lệ (> 0).');
-    DEMO_DB.expenses.unshift({
-      rowIndex: Date.now(),
-      code: 'CP' + String(DEMO_DB.expenses.length + 1).padStart(3, '0'),
-      date: '08/12/2026',
-      category: pExp.category,
-      detail: pExp.detail || '',
-      qty: q,
-      unitPrice: up,
-      amount: q * up,
-      recorder: STATE.user ? STATE.user.fullName : 'Admin',
-      note: pExp.note || ''
-    });
-    return { success: true, message: 'Đã ghi nhận khoản chi phí vận hành mới!' };
-  }
-
-  if (fn === 'deleteOperatingExpense') {
-    DEMO_DB.expenses = DEMO_DB.expenses.filter(function(e) { return e.rowIndex !== Number(args[1]); });
-    return { success: true, message: 'Đã xóa khoản chi phí vận hành.' };
-  }
-
-  if (fn === 'deleteStudentRecord') {
-    DEMO_DB.students = DEMO_DB.students.filter(function(s) { return s.rowIndex !== Number(args[1]); });
-    return { success: true, message: 'Đã xóa hồ sơ khỏi danh sách.' };
-  }
-
-  if (fn === 'uploadAndAttachPhoto' || fn === 'updatePhotoLinkDirect') {
-    var sRec = DEMO_DB.students.find(function(s) { return s.rowIndex === Number(args[1]); });
-    if (sRec) {
-      sRec.thumbUrl = fn === 'uploadAndAttachPhoto' ? args[2] : makeAvatarSvgDataUri(sRec.hoTen, '#1d4ed8');
-      sRec.linkAnh = args[2];
-    }
-    return { success: true, message: 'Đã cập nhật ảnh thẻ 3×4 thành công!' };
-  }
-
-  if (fn === 'submitNewCardRequest') {
-    var fd = args[1] || {};
-    if (!fd.hoTen || !fd.mssv || !fd.phong || (!fd.email1 && !fd.email2 && !fd.email3)) {
-      return { success: false, message: 'Vui lòng điền đầy đủ Họ tên, MSSV, Phòng và ít nhất 1 Email.' };
-    }
-    var holdCheck = handleDemoCall('checkHoldCardPublic', [fd.mssv]);
-    var maxStt = 0;
-    DEMO_DB.students.forEach(function(s) { if (Number(s.stt) > maxStt) maxStt = Number(s.stt); });
-    var nextStt = maxStt + 1;
-    var nextCode = (holdCheck.isHold && holdCheck.maTheTon)
-      ? holdCheck.maTheTon
-      : ('NTM' + String(nextStt - 1).padStart(3, '0'));
-    var isStaff = STATE.user && (STATE.user.role === 'ADMIN' || STATE.user.role === 'STAFF');
-
-    var stageVal = holdCheck.isHold ? 'OLD_CARD' : (isStaff ? 'WAITING_PRINT' : 'PENDING_APPROVAL');
-    var labelVal = holdCheck.isHold
-      ? ('Thẻ đang tồn (' + nextCode + ')')
-      : (isStaff ? 'Đang làm thẻ' : 'Chờ duyệt hồ sơ');
-
-    DEMO_DB.students.unshift({
-      rowIndex: Date.now(),
-      stt: nextStt,
-      mssv: fd.mssv.trim(),
-      hoTen: fd.hoTen.trim(),
-      ngaySinh: (fd.ngaySinh || '').trim(),
-      phong: String(fd.phong).trim().toUpperCase(),
-      nganh: (fd.nganh || '').trim(),
-      maThe: nextCode,
-      mddGoc: 'KTX26AUTO',
-      thumbUrl: fd.base64Data || makeAvatarSvgDataUri(fd.hoTen, holdCheck.isHold ? '#c2410c' : '#0f766e'),
-      linkAnh: fd.base64Data ? 'uploaded' : '',
-      theXe: (fd.theXe || '').trim().toUpperCase(),
-      email1: (fd.email1 || '').trim(),
-      email2: (fd.email2 || '').trim(),
-      email3: (fd.email3 || '').trim(),
-      mailLog: '',
-      feeLog: '',
-      isPaid: false,
-      isHoldMatch: Boolean(holdCheck.isHold),
-      holdCardCode: holdCheck.isHold ? nextCode : '',
-      holdCardNote: holdCheck.isHold ? (holdCheck.note || '') : '',
-      progressStage: stageVal,
-      progressLabel: labelVal
-    });
-
-    if (holdCheck.isHold) {
-      return {
-        success: true,
-        isHoldDetected: true,
-        message: '⚠️ PHÁT HIỆN THẺ ĐANG TỒN: Hồ sơ ' + fd.hoTen + ' (' + fd.mssv + ') đã được gắn nhãn "Thẻ đang tồn" (Mã thẻ: ' + nextCode + ')!'
-      };
-    }
-
-    return {
-      success: true,
-      isHoldDetected: false,
-      message: 'Đã lưu hồ sơ ' + fd.hoTen + ' (STT #' + nextStt + ' • Mã thẻ ' + nextCode + ')!'
-    };
-  }
-
-  if (fn === 'sendReminderEmail') {
-    var stMail = DEMO_DB.students.find(function(s) { return s.rowIndex === Number(args[1]); });
-    var force = Boolean(args[2]);
-    var chOpts = args[3] || DEMO_DB.mailSettings;
-    if (!stMail) return { success: false, message: 'Không tìm thấy hồ sơ.' };
-    var matchedEmails = getValidEmailsOfStudent(stMail, chOpts);
-    if (matchedEmails.length === 0) {
-      stMail.mailLog = 'LỖI: Không có Email ở kênh chọn';
-      return { success: false, message: stMail.hoTen + ' chưa có địa chỉ email ở kênh nhận đã chọn.' };
-    }
-    if (!force && stMail.mailLog && stMail.mailLog.toUpperCase().indexOf('ĐÃ GỬI') === 0) {
-      return { success: false, skipped: true, message: stMail.hoTen + ' đã được gửi thông báo trước đó.' };
-    }
-    stMail.mailLog = 'ĐÃ GỬI (08/12/2026 22:30 • ' + matchedEmails.length + ' mail)';
-    if (chOpts.autoMarkReady !== false && (stMail.progressStage === 'WAITING_PRINT' || stMail.progressStage === 'PENDING_APPROVAL')) {
-      stMail.progressStage = 'PRINTED';
-      stMail.progressLabel = 'Đã có thẻ • Chờ nhận';
-    }
-    DEMO_DB.quota = Math.max(0, DEMO_DB.quota - 1);
-    return {
-      success: true,
-      recipientCount: matchedEmails.length,
-      message: 'Đã gửi thông báo tới ' + stMail.hoTen + ' (' + matchedEmails.join(', ') + ')!'
-    };
-  }
-
-  if (fn === 'sendSelectedEmails') {
-    var selIds = args[1] || [];
-    var forceAll = Boolean(args[2]);
-    var bulkOpts = args[3] || DEMO_DB.mailSettings;
-    var sCnt = 0, addrCnt = 0, skCnt = 0, fCnt = 0;
-    selIds.forEach(function(id) {
-      var r = handleDemoCall('sendReminderEmail', [STATE.token, id, forceAll, bulkOpts]);
-      if (r.success) {
-        sCnt++;
-        addrCnt += (r.recipientCount || 1);
-      } else if (r.skipped) skCnt++;
-      else fCnt++;
-    });
-    return {
-      success: true,
-      sentCount: sCnt,
-      totalAddressCount: addrCnt,
-      skipCount: skCnt,
-      failCount: fCnt,
-      message: 'Hoàn tất gửi thông báo: Thành công ' + sCnt + ' sinh viên (' + addrCnt + ' địa chỉ email)' +
-        (skCnt > 0 ? ', Bỏ qua ' + skCnt : '') +
-        (fCnt > 0 ? ', Thiếu email ' + fCnt : '') + '.'
-    };
-  }
-
-  if (fn === 'saveMailSettings') {
-    var incoming = args[1] || {};
-    if (!incoming.subjectTemplate || !String(incoming.subjectTemplate).trim()) {
-      throw new Error('Tiêu đề Email không được để trống.');
-    }
-    if (!incoming.useEmail1 && !incoming.useEmail2 && !incoming.useEmail3) {
-      throw new Error('Phải bật ít nhất 1 kênh nhận (Email 1, Email 2 hoặc Email 3).');
-    }
-    DEMO_DB.mailSettings = Object.assign({}, DEMO_DB.mailSettings, incoming);
-    return {
-      success: true,
-      mailSettings: Object.assign({}, DEMO_DB.mailSettings),
-      message: 'Đã lưu cài đặt nội dung Email thành công!'
-    };
-  }
-
-  if (fn === 'resetMailSettingsToDefault') {
-    DEMO_DB.mailSettings = Object.assign({}, DEFAULT_CLIENT_MAIL_SETTINGS);
-    return {
-      success: true,
-      mailSettings: Object.assign({}, DEMO_DB.mailSettings),
-      message: 'Đã khôi phục mẫu nội dung Email mặc định!'
-    };
-  }
-
-  if (fn === 'sendTestTemplateEmail') {
-    var testTarget = String(args[1] || '').trim();
-    if (testTarget.indexOf('@') === -1 || testTarget.indexOf('.') === -1) {
-      throw new Error('Vui lòng nhập địa chỉ email nhận thử hợp lệ.');
-    }
-    DEMO_DB.quota = Math.max(0, DEMO_DB.quota - 1);
-    return {
-      success: true,
-      message: 'Đã gửi email kiểm tra mẫu tới ' + testTarget + '!'
-    };
-  }
-
-  if (fn === 'removeLegacyPrintSheets') {
-    DEMO_DB.legacySheetRemoved = true;
-    return {
-      success: true,
-      removedSheets: [],
-      message: 'Bảng tính đã sạch — đã gỡ bỏ hoàn toàn sheet in thẻ trực tiếp cũ!'
-    };
-  }
-
-  if (fn === 'getAuthUsersList') return DEMO_DB.authUsers;
-  if (fn === 'addOrUpdateAuthUser') {
-    var uo = args[1] || {};
-    if (!uo.username || !uo.password || !uo.fullName) throw new Error('Vui lòng điền đủ thông tin tài khoản.');
-    DEMO_DB.authUsers.push({ rowIndex: Date.now(), username: uo.username, password: '••••••••', fullName: uo.fullName, role: uo.role, status: 'ACTIVE' });
-    return DEMO_DB.authUsers;
-  }
-  if (fn === 'deleteAuthUser') {
-    DEMO_DB.authUsers = DEMO_DB.authUsers.filter(function(u) { return u.rowIndex !== Number(args[1]); });
-    return DEMO_DB.authUsers;
-  }
-
-  return { success: true };
-}
-
-// =========================================================================
-// TIỆN ÍCH GIAO DIỆN CHUNG
-// =========================================================================
-function refreshIcons() {
-  if (window.lucide && typeof window.lucide.createIcons === 'function') {
-    window.lucide.createIcons();
-  }
-}
-
-function formatVND(num) {
-  return (Number(num) || 0).toLocaleString('vi-VN') + 'đ';
-}
-
-function showLoader(show, text) {
-  var loader = document.getElementById('globalLoader');
-  if (text) document.getElementById('loaderText').textContent = text;
-  loader.classList.toggle('hidden', !show);
-}
-
-function showToast(msg, type) {
-  var container = document.getElementById('toastContainer');
-  var palette = {
-    success: 'bg-slate-900 text-white border-emerald-500',
-    error: 'bg-rose-700 text-white border-rose-300',
-    info: 'bg-blue-900 text-white border-sky-400',
-    warning: 'bg-amber-900 text-white border-amber-400'
-  };
-  var box = document.createElement('div');
-  box.className = 'pointer-events-auto px-4 py-3 rounded-xl shadow-xl border-l-4 text-xs sm:text-sm font-semibold animate-enter ' + (palette[type] || palette.success);
-  box.textContent = msg;
-  container.appendChild(box);
-  setTimeout(function() {
-    if (box.parentNode) box.parentNode.removeChild(box);
-  }, 4500);
-}
-
-function openModal(id) {
-  document.getElementById(id).classList.remove('hidden');
-  refreshIcons();
-}
-
-function closeModal(id) {
-  document.getElementById(id).classList.add('hidden');
-}
-
-function askConfirm(title, message, onConfirm, isDanger) {
-  document.getElementById('confirmModalTitle').textContent = title;
-  document.getElementById('confirmModalMsg').textContent = message;
-  var okBtn = document.getElementById('confirmOkBtn');
-  okBtn.className = isDanger
-    ? 'px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs sm:text-sm font-bold'
-    : 'px-4 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-bold';
-  okBtn.onclick = function() {
-    closeModal('modalConfirm');
-    if (onConfirm) onConfirm();
-  };
-  openModal('modalConfirm');
-}
-
-function el(tag, props, children) {
-  var node = document.createElement(tag);
-  if (props) {
-    Object.keys(props).forEach(function(k) {
-      if (k === 'className') node.className = props[k];
-      else if (k === 'style') node.setAttribute('style', props[k]);
-      else if (k === 'text') node.textContent = props[k];
-      else if (k === 'value') node.value = props[k];
-      else if (k === 'checked') node.checked = Boolean(props[k]);
-      else if (k === 'selected') node.selected = Boolean(props[k]);
-      else if (k.indexOf('on') === 0 && typeof props[k] === 'function') {
-        node.addEventListener(k.slice(2).toLowerCase(), props[k]);
-      } else {
-        node.setAttribute(k, props[k]);
-      }
-    });
-  }
-  if (children !== undefined && children !== null) {
-    (Array.isArray(children) ? children : [children]).forEach(function(c) {
-      if (c === null || c === undefined || c === false) return;
-      if (typeof c === 'string' || typeof c === 'number') node.appendChild(document.createTextNode(String(c)));
-      else node.appendChild(c);
-    });
-  }
-  return node;
-}
-
-function makeSafeAvatarImg(student, className, styleStr) {
-  var fallback = makeAvatarSvgDataUri(student.hoTen, '#1e40af');
-  var img = el('img', {
-    src: student.thumbUrl || fallback,
-    alt: student.hoTen || 'SV',
-    className: className
-  });
-  if (styleStr) img.setAttribute('style', styleStr);
-  img.onerror = function() {
-    if (img.src !== fallback) img.src = fallback;
-  };
-  return img;
-}
-
-function getStageBadgeMeta(stage) {
-  var map = {
-    PENDING_APPROVAL: { text: '⏳ Chờ duyệt', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
-    WAITING_PRINT: { text: '⚙️ Đang làm thẻ', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
-    PRINTED: { text: '✅ Đã có thẻ • Chờ nhận', cls: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
-    DELIVERED: { text: '🪪 Đã trả thẻ', cls: 'bg-teal-50 text-teal-800 border-teal-200' },
-    OLD_CARD: { text: '📦 Thẻ đang tồn', cls: 'bg-orange-50 text-orange-800 border-orange-300' }
-  };
-  return map[stage] || map.WAITING_PRINT;
-}
-
-function getValidEmailsOfStudent(s, channelOpts) {
-  var opts = channelOpts || STATE.mailSettings || { useEmail1: true, useEmail2: true, useEmail3: true };
-  var arr = [];
-  if (opts.useEmail1 !== false) arr.push(s.email1);
-  if (opts.useEmail2 !== false) arr.push(s.email2);
-  if (opts.useEmail3 !== false) arr.push(s.email3);
-
-  var unique = [];
-  var seenLower = {};
-  arr.forEach(function(raw) {
-    String(raw || '').split(/[,;\s]+/).forEach(function(part) {
-      var clean = part.trim();
-      var low = clean.toLowerCase();
-      if (clean.indexOf('@') !== -1 && clean.indexOf('.') !== -1 && !seenLower[low]) {
-        seenLower[low] = true;
-        unique.push(clean);
-      }
-    });
-  });
-  return unique;
-}
-
-function substituteTemplateText(tpl, student, settings) {
-  var cfg = settings || STATE.mailSettings || DEFAULT_CLIENT_MAIL_SETTINGS;
-  var feeStr = student.isPaid ? 'Đã thanh toán 30.000đ' : '30.000đ (Nộp khi nhận thẻ)';
-  var map = {
-    HO_TEN: student.hoTen || '',
-    MSSV: student.mssv || '',
-    NGAY_SINH: student.ngaySinh || '',
-    PHONG: student.phong || '',
-    NGANH: student.nganh || '',
-    MA_THE: student.maThe || '',
-    THE_XE: student.theXe || 'Không đăng ký',
-    LE_PHI: feeStr,
-    DIA_DIEM: cfg.pickupLocation || DEMO_DB.pickupLocation,
-    THOI_GIAN: cfg.pickupHours || DEMO_DB.pickupHours,
-    TEN_KTX: cfg.ktxName || DEMO_DB.ktxName
-  };
-  var out = String(tpl === undefined || tpl === null ? '' : tpl);
-  Object.keys(map).forEach(function(k) {
-    out = out.split('{{' + k + '}}').join(map[k]);
-  });
-  return out;
-}
-
-// =========================================================================
-// KIỂM TRA TRỰC TIẾP MSSV TỒN THẺ KHI GỬI YÊU CẦU LÀM THẺ MỚI
-// =========================================================================
-function renderHoldAlertBanner(boxId, holdRes) {
-  var box = document.getElementById(boxId);
-  if (!box) return;
-  if (!holdRes || !holdRes.isHold) {
-    box.classList.add('hidden');
-    box.innerHTML = '';
-    return;
-  }
-
-  box.innerHTML = '';
-  box.appendChild(el('div', { className: 'space-y-1.5' }, [
-    el('div', { className: 'font-extrabold text-orange-900 flex items-center gap-1.5 text-xs sm:text-sm' }, [
-      '⚠️ PHÁT HIỆN THẺ ĐANG TỒN TẠI VĂN PHÒNG KTX!'
-    ]),
-    el('div', { className: 'text-xs text-amber-950 leading-relaxed' }, [
-      'MSSV ',
-      el('strong', { text: holdRes.mssv }),
-      holdRes.hoTen ? (' (' + holdRes.hoTen + (holdRes.phong ? ' • Phòng ' + holdRes.phong : '') + ')') : '',
-      ' hiện đã có thẻ nội trú tồn kho (Mã thẻ: ',
-      el('strong', { className: 'text-orange-800', text: holdRes.maTheTon || 'Kho VP' }),
-      holdRes.note ? ' — ' + holdRes.note : '',
-      ').'
-    ]),
-    el('div', { className: 'text-[11px] text-orange-800 font-semibold' }, [
-      '👉 Sinh viên có thể đến trực tiếp Văn phòng Khu A nhận thẻ ngay. Nếu vẫn bấm lưu yêu cầu này, hệ thống sẽ tự động đánh dấu trạng thái "📦 Thẻ đang tồn".'
-    ])
-  ]));
-  box.classList.remove('hidden');
-}
-
-function findHoldInClientCache(mssvInput) {
-  var norm = normalizeMssvClient(mssvInput);
-  if (!norm || norm.length < 4) return null;
-  var holdList = (STATE.dashboard && STATE.dashboard.holdCards) ? STATE.dashboard.holdCards : DEMO_DB.holdCards;
-  if (Array.isArray(holdList)) {
-    var found = holdList.find(function(h) {
-      return !h.isClaimed && normalizeMssvClient(h.mssv) === norm;
-    });
-    if (found) {
-      return {
-        isHold: true,
-        mssv: found.mssv,
-        hoTen: found.hoTen,
-        phong: found.phong,
-        maTheTon: found.maTheTon || 'Thẻ tồn kho',
-        note: found.note || 'Đang lưu tại Văn phòng KTX'
-      };
-    }
-  }
-  return null;
-}
-
-function onTypeNewRequestMssv(prefix) {
-  var inputEl = document.getElementById(prefix + 'Mssv');
-  var boxId = prefix + 'HoldAlertBox';
-  if (!inputEl) return;
-
-  var rawVal = inputEl.value.trim();
-  var norm = normalizeMssvClient(rawVal);
-  if (!norm || norm.length < 4) {
-    renderHoldAlertBanner(boxId, null);
-    return;
-  }
-
-  // 1. Dò tức thì trên bộ nhớ đệm Client (0ms)
-  var localHit = findHoldInClientCache(rawVal);
-  if (localHit) {
-    renderHoldAlertBanner(boxId, localHit);
-    // Tự động điền gợi ý họ tên / phòng nếu ô đang trống
-    var nameInput = document.getElementById(prefix + 'HoTen');
-    var roomInput = document.getElementById(prefix + 'Phong');
-    if (nameInput && !nameInput.value.trim() && localHit.hoTen) nameInput.value = localHit.hoTen;
-    if (roomInput && !roomInput.value.trim() && localHit.phong) roomInput.value = localHit.phong;
-    return;
-  }
-
-  // 2. Gọi lên API Server kiểm tra (dành cho Sinh viên khách chưa đăng nhập trên Cloudflare)
-  if (STATE.holdLookupTimer) clearTimeout(STATE.holdLookupTimer);
-  STATE.holdLookupTimer = setTimeout(function() {
-    callServer('checkHoldCardPublic', [rawVal], function(res) {
-      if (normalizeMssvClient(inputEl.value) !== norm) return;
-      renderHoldAlertBanner(boxId, res);
-      if (res && res.isHold) {
-        var nameInput2 = document.getElementById(prefix + 'HoTen');
-        var roomInput2 = document.getElementById(prefix + 'Phong');
-        if (nameInput2 && !nameInput2.value.trim() && res.hoTen) nameInput2.value = res.hoTen;
-        if (roomInput2 && !roomInput2.value.trim() && res.phong) roomInput2.value = res.phong;
-      }
-    });
-  }, 260);
-}
-
-// =========================================================================
-// ĐĂNG NHẬP, ĐĂNG XUẤT & CHUYỂN CHẾ ĐỘ XEM TRƯỚC
-// =========================================================================
-function switchAuthTab(tab) {
-  var tabs = {
-    STUDENT: ['tabLoginStudent', 'formStudentLogin'],
-    STAFF_ADMIN: ['tabLoginStaff', 'formStaffLogin'],
-    NEW_REQ: ['tabNewReq', 'formPublicNewCard']
-  };
-  Object.keys(tabs).forEach(function(key) {
-    var btn = document.getElementById(tabs[key][0]);
-    var form = document.getElementById(tabs[key][1]);
-    var active = (key === tab);
-    btn.className = active
-      ? 'py-2.5 px-2 rounded-xl text-xs font-bold transition bg-white text-blue-800 shadow-sm'
-      : 'py-2.5 px-2 rounded-xl text-xs font-bold transition text-slate-600 hover:text-slate-900';
-    form.classList.toggle('hidden', !active);
-  });
-  refreshIcons();
-}
-
-function doLogin(type) {
-  var payload = { loginType: type };
-  if (type === 'STUDENT') {
-    payload.mssv = document.getElementById('stuMssv').value;
-    payload.email = document.getElementById('stuEmail').value;
-  } else {
-    payload.username = document.getElementById('staffUser').value;
-    payload.password = document.getElementById('staffPass').value;
-  }
-
-  showLoader(true, 'Đang xác thực thông tin...');
-  callServer('loginSystem', [payload], function(res) {
-    showLoader(false);
-    if (!res.success) {
-      showToast(res.message, 'error');
-      return;
-    }
-    STATE.token = res.token;
-    STATE.user = res.user;
-    safeSetStorage('KTX_SESSION_TOKEN', res.token);
-    safeSetStorage('KTX_USER_INFO', JSON.stringify(res.user));
-    showToast('Xin chào ' + (res.user.fullName || res.user.mssv) + '!', 'success');
-    initWorkspace();
-  });
-}
-
-function updateDemoTopBarHighlight(activeKey) {
-  var map = {
-    LIST: 'demoBtnList',
-    HOLD: 'demoBtnHold',
-    FINANCE: 'demoBtnFinance',
-    NOTIFY: 'demoBtnNotify',
-    SETTINGS: 'demoBtnSettings',
-    STUDENT: 'demoBtnStudent',
-    AUTH: 'demoBtnAuth'
-  };
-  Object.keys(map).forEach(function(k) {
-    var b = document.getElementById(map[k]);
-    if (!b) return;
-    b.className = (k === activeKey)
-      ? 'px-2.5 py-1 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-500 transition'
-      : 'px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 font-medium hover:bg-slate-700 transition';
-  });
-}
-
-function logoutToAuthScreen() {
-  STATE.token = '';
-  STATE.user = null;
-  safeRemoveStorage('KTX_SESSION_TOKEN');
-  safeRemoveStorage('KTX_USER_INFO');
-  document.getElementById('userBar').classList.add('hidden');
-  document.getElementById('userBar').classList.remove('flex');
-  document.getElementById('studentPortal').classList.add('hidden');
-  document.getElementById('staffPortal').classList.add('hidden');
-  document.getElementById('authScreen').classList.remove('hidden');
-  updateDemoTopBarHighlight('AUTH');
-  refreshIcons();
-}
-
-function switchDemoRole(role, targetStaffTab) {
-  if (role === 'STUDENT') {
-    STATE.token = 'demo-stu';
-    STATE.user = { role: 'STUDENT', mssv: '52.01.101.002', fullName: 'Lăng Thị Ngọc Anh', email: '5201101002@student.hcmue.edu.vn' };
-    updateDemoTopBarHighlight('STUDENT');
-  } else {
-    STATE.token = 'demo-admin';
-    STATE.user = { role: 'ADMIN', username: 'admin@ktx.edu.vn', fullName: 'Quản trị viên Hệ thống' };
-    updateDemoTopBarHighlight(targetStaffTab || 'LIST');
-  }
-  initWorkspace(targetStaffTab);
-}
-
-function refreshCurrentPortal() {
-  if (!STATE.user) return;
-  if (STATE.user.role === 'STUDENT') loadStudentPortal();
-  else loadStaffDashboard(STATE.activeStaffTab);
-}
-
-function initWorkspace(initialStaffTab) {
-  if (!STATE.token || !STATE.user) return;
-  document.getElementById('authScreen').classList.add('hidden');
-  var uBar = document.getElementById('userBar');
-  uBar.classList.remove('hidden');
-  uBar.classList.add('flex');
-  document.getElementById('userDisplay').textContent = STATE.user.fullName || STATE.user.mssv;
-
-  var roleNames = { ADMIN: 'Quản trị viên', STAFF: 'Chuyên viên KTX', STUDENT: 'Sinh viên Nội trú' };
-  document.getElementById('roleBadge').textContent = roleNames[STATE.user.role] || STATE.user.role;
-
-  var psSelect = document.getElementById('pageSizeSelect');
-  if (psSelect) psSelect.value = String(STATE.pageSize);
-
-  if (STATE.user.role === 'STUDENT') {
-    document.getElementById('studentPortal').classList.remove('hidden');
-    document.getElementById('staffPortal').classList.add('hidden');
-    loadStudentPortal();
-  } else {
-    document.getElementById('staffPortal').classList.remove('hidden');
-    document.getElementById('studentPortal').classList.add('hidden');
-    document.getElementById('navAdminBtn').classList.toggle('hidden', STATE.user.role !== 'ADMIN');
-    loadStaffDashboard(initialStaffTab || STATE.activeStaffTab || 'LIST');
-  }
-  refreshIcons();
-}
-
-// =========================================================================
-// CỔNG SINH VIÊN (HIỂN THỊ THẺ NỘI TRÚ SỐ & CẢNH BÁO THẺ TỒN NẾU CÓ)
-// =========================================================================
-function loadStudentPortal() {
-  showLoader(true, 'Đang tải hồ sơ thẻ nội trú...');
-  callServer('getStudentPortalData', [STATE.token], function(data) {
-    showLoader(false);
-    STATE.studentRecords = data.records || [];
-    var container = document.getElementById('studentCardsContainer');
-    container.innerHTML = '';
-
-    if (STATE.studentRecords.length === 0) {
-      container.appendChild(el('div', {
-        className: 'surface-card p-8 text-center text-slate-500 text-sm',
-        text: 'Chưa tìm thấy hồ sơ thẻ của bạn. Hãy bấm "Gửi yêu cầu cấp mới / cấp lại" ở góc phải.'
-      }));
-      return;
-    }
-
-    STATE.studentRecords.forEach(function(r) {
-      var isReadyOrOld = r.progressStage === 'PRINTED' || r.progressStage === 'DELIVERED' || r.progressStage === 'OLD_CARD';
-      var steps = [
-        { label: '1. Tiếp nhận hồ sơ', desc: 'Đã ghi nhận thông tin', done: true },
-        { label: '2. Xét duyệt & Làm thẻ', desc: r.progressStage === 'OLD_CARD' ? 'Đã có sẵn thẻ tồn' : 'Ban Quản lý xử lý phôi thẻ', done: r.progressStage !== 'PENDING_APPROVAL' },
-        { label: '3. Đã có thẻ tại Văn phòng', desc: 'Sẵn sàng nhận tại Khu A', done: isReadyOrOld },
-        { label: '4. Đã bàn giao thẻ', desc: 'Hoàn tất cấp phát', done: r.progressStage === 'DELIVERED' }
-      ];
-
-      var stepperRow = el('div', { className: 'grid grid-cols-1 sm:grid-cols-4 gap-3 my-5' },
-        steps.map(function(st) {
-          return el('div', {
-            className: st.done
-              ? 'p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900'
-              : 'p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-slate-500'
-          }, [
-            el('div', { className: 'text-xs font-extrabold', text: (st.done ? '✅ ' : '⏳ ') + st.label }),
-            el('div', { className: 'text-[11px] mt-0.5 opacity-80', text: st.desc })
-          ]);
-        })
-      );
-
-      var digitalCard = el('div', { className: 'digital-id-card p-5 max-w-md w-full' }, [
-        el('div', { className: 'flex items-center justify-between pb-3 mb-3.5 border-b border-slate-200' }, [
-          el('div', null, [
-            el('div', { className: 'text-[10px] font-extrabold uppercase tracking-wider text-blue-800', text: 'TRƯỜNG ĐẠI HỌC SƯ PHẠM TP.HCM' }),
-            el('div', { className: 'text-xs font-black text-slate-900', text: 'THẺ NỘI TRÚ KÝ TÚC XÁ 2026' })
-          ]),
-          el('span', { className: 'px-2.5 py-1 rounded-lg bg-blue-700 text-white text-xs font-extrabold', text: r.maThe || 'NTM---' })
-        ]),
-        el('div', { className: 'flex gap-4 items-center' }, [
-          el('div', { className: 'shrink-0 flex flex-col items-center' }, [
-            makeSafeAvatarImg(r, 'w-20 h-26 object-cover rounded-xl border-2 border-slate-200 shadow-xs bg-slate-100', 'width:82px;height:108px;'),
-            el('button', {
-              type: 'button',
-              className: 'mt-2 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 text-[11px] font-bold transition',
-              text: '📷 Đổi ảnh 3×4',
-              onClick: function() { openPhotoModalByRow(r.rowIndex); }
+      // 2. Khi chạy trên Cloudflare Pages / GitHub Pages kết nối tới Google Apps Script qua doPost(e)
+      const apiEndpoint = getActiveGasApiEndpoint();
+      if (apiEndpoint) {
+        let clientOrigin = '';
+        try {
+          clientOrigin = (window.location.origin + window.location.pathname).replace(/\/index\.html$/i, '').replace(/\/+$/, '');
+        } catch (e) {}
+
+        let resp;
+        try {
+          resp = await fetch(apiEndpoint, {
+            method: 'POST',
+            redirect: 'follow',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: fnName,
+              args: args,
+              clientOrigin: clientOrigin
             })
-          ]),
-          el('div', { className: 'space-y-1.5 text-xs flex-1 min-w-0' }, [
-            el('div', { className: 'text-base font-extrabold text-slate-900 truncate', text: r.hoTen }),
-            el('div', { className: 'text-slate-600' }, [el('span', { className: 'text-slate-400', text: 'MSSV: ' }), el('strong', { className: 'text-slate-800', text: r.mssv })]),
-            el('div', { className: 'text-slate-600' }, [el('span', { className: 'text-slate-400', text: 'Ngày sinh: ' }), el('span', { className: 'font-semibold', text: r.ngaySinh || '--' })]),
-            el('div', { className: 'text-slate-600 truncate' }, [el('span', { className: 'text-slate-400', text: 'Ngành: ' }), el('span', { className: 'font-semibold', text: r.nganh || '--' })]),
-            el('div', { className: 'pt-1 flex flex-wrap items-center gap-1.5' }, [
-              el('span', { className: 'px-2.5 py-0.5 rounded-md bg-blue-50 text-blue-900 font-extrabold text-xs border border-blue-200', text: 'Phòng ' + r.phong }),
-              r.theXe ? el('span', { className: 'px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 font-bold text-[11px] border border-amber-200', text: '🚲 Xe: ' + r.theXe }) : null
-            ])
-          ])
-        ])
-      ]);
-
-      var holdBannerStu = r.progressStage === 'OLD_CARD' ? el('div', {
-        className: 'p-3.5 rounded-2xl bg-orange-50 border border-orange-300 text-xs text-orange-950 font-semibold'
-      }, ['📦 Thẻ nội trú của bạn đang có sẵn trong kho thẻ tồn tại Văn phòng Khu A (' + r.progressLabel + '). Bạn có thể đến nhận ngay mà không cần chờ làm mới!']) : null;
-
-      var rightDetails = el('div', { className: 'flex-1 space-y-3 w-full' }, [
-        holdBannerStu,
-        el('div', { className: 'grid grid-cols-1 sm:grid-cols-2 gap-3' }, [
-          el('div', { className: 'p-4 rounded-2xl bg-slate-50 border border-slate-200' }, [
-            el('div', { className: 'text-xs text-slate-500 font-medium', text: 'Trạng thái lệ phí cấp thẻ' }),
-            el('div', {
-              className: 'text-sm font-extrabold mt-1 ' + (r.isPaid ? 'text-emerald-700' : 'text-amber-700'),
-              text: r.isPaid ? '✅ Đã thanh toán 30.000đ' : '⏳ Chưa nộp (30.000đ khi nhận thẻ)'
-            }),
-            el('div', { className: 'text-[11px] text-slate-500 mt-1', text: r.feeLog || 'Nộp trực tiếp tại Văn phòng Khu A' })
-          ]),
-          el('div', { className: 'p-4 rounded-2xl bg-slate-50 border border-slate-200' }, [
-            el('div', { className: 'text-xs text-slate-500 font-medium', text: 'Thông báo nhận thẻ qua Email' }),
-            el('div', {
-              className: 'text-sm font-extrabold mt-1 ' + (r.mailLog && r.mailLog.indexOf('ĐÃ GỬI') === 0 ? 'text-blue-800' : 'text-slate-700'),
-              text: r.mailLog || 'Chưa phát hành thông báo'
-            }),
-            el('div', { className: 'text-[11px] text-slate-500 mt-1 truncate', text: 'Email nhận: ' + (getValidEmailsOfStudent(r).join(', ') || 'Chưa cập nhật') })
-          ])
-        ]),
-        el('div', { className: 'p-4 rounded-2xl bg-blue-50/80 border border-blue-200 text-xs sm:text-sm text-slate-700 space-y-1.5' }, [
-          el('div', { className: 'font-extrabold text-blue-950', text: '📌 Hướng dẫn nhận thẻ nội trú' }),
-          el('div', { className: 'text-xs text-slate-700', text: '• Địa điểm: ' + data.pickupLocation }),
-          el('div', { className: 'text-xs text-slate-700', text: '• Thời gian: ' + data.pickupHours }),
-          el('div', { className: 'text-xs text-slate-600', text: '• Khi nhận thẻ vui lòng xuất trình CCCD hoặc Thẻ sinh viên để đối chiếu.' })
-        ])
-      ]);
-
-      var wrap = el('div', { className: 'surface-card p-6 animate-enter' }, [
-        el('div', { className: 'flex flex-col lg:flex-row gap-6 items-start' }, [digitalCard, rightDetails]),
-        stepperRow
-      ]);
-      container.appendChild(wrap);
-    });
-  });
-}
-
-// =========================================================================
-// BẢNG ĐIỀU KHIỂN CÁN BỘ & ADMIN
-// =========================================================================
-function loadStaffDashboard(switchToTab) {
-  showLoader(true, 'Đang đồng bộ dữ liệu hệ thống...');
-  callServer('getStaffDashboardData', [STATE.token], function(data) {
-    showLoader(false);
-    STATE.dashboard = data;
-    if (!Array.isArray(STATE.dashboard.holdCards)) {
-      STATE.dashboard.holdCards = [];
-    }
-    if (data.mailSettings) {
-      STATE.mailSettings = Object.assign({}, DEFAULT_CLIENT_MAIL_SETTINGS, data.mailSettings);
-      populateSettingsFormFromState();
-      syncNotifyChannelCheckboxesFromSettings();
-    }
-    var st = data.stats;
-
-    var readyForPickup = st.readyForPickup !== undefined ? st.readyForPickup : 0;
-    var readyUnmailed = st.readyUnmailed !== undefined ? st.readyUnmailed : 0;
-    var activeHoldCount = STATE.dashboard.holdCards.filter(function(h) { return !h.isClaimed; }).length;
-
-    document.getElementById('stTotal').textContent = st.total;
-    document.getElementById('stProcessingSub').textContent = 'Đang làm thẻ: ' + (st.waitingPrint || 0) + ' hồ sơ';
-    document.getElementById('stPending').textContent = st.pendingApproval || 0;
-    document.getElementById('stHoldSub').textContent = 'Kho thẻ tồn: ' + activeHoldCount + ' MSSV';
-    document.getElementById('stReady').textContent = readyForPickup;
-    document.getElementById('stUnmailedSub').textContent = 'Chưa báo mail: ' + readyUnmailed;
-    document.getElementById('stDelivered').textContent = st.delivered || 0;
-    document.getElementById('stMailedSub').textContent = 'Đã gửi thông báo: ' + (st.mailed || 0);
-    document.getElementById('stRevenue').textContent = formatVND(st.totalRevenue);
-    document.getElementById('stPaidSub').textContent = st.paidCount + ' thẻ × 30.000đ';
-    document.getElementById('stBalance').textContent = formatVND(st.netBalance);
-    document.getElementById('stQuotaSub').textContent = 'Quota mail hôm nay: ' + (data.quota !== undefined ? data.quota : '--');
-
-    var holdBadge = document.getElementById('navHoldCountBadge');
-    if (holdBadge) holdBadge.textContent = activeHoldCount;
-
-    var notifyBadge = document.getElementById('navNotifyCountBadge');
-    if (readyUnmailed > 0) {
-      notifyBadge.textContent = readyUnmailed;
-      notifyBadge.classList.remove('hidden');
-    } else {
-      notifyBadge.classList.add('hidden');
-    }
-
-    document.getElementById('finTotalRev').textContent = formatVND(st.totalRevenue);
-    document.getElementById('finPaidCountLbl').textContent = 'Đã thu: ' + st.paidCount + ' thẻ × 30.000đ';
-    document.getElementById('finUnpaidRev').textContent = formatVND(st.expectedUnpaidRevenue);
-    document.getElementById('finUnpaidCountLbl').textContent = 'Chưa thu: ' + st.unpaidCount + ' thẻ × 30.000đ';
-    document.getElementById('finTotalExp').textContent = formatVND(st.totalExpense);
-    document.getElementById('finNetBal').textContent = formatVND(st.netBalance);
-    var rate = st.total > 0 ? Math.round((st.paidCount / st.total) * 100) : 0;
-    document.getElementById('finRateLbl').textContent = 'Tỷ lệ hoàn thành thu phí: ' + rate + '%';
-
-    var apiStatusEl = document.getElementById('apiModeStatusText');
-    if (apiStatusEl) {
-      var activeUrl = getActiveGasApiUrl();
-      if (activeUrl) {
-        apiStatusEl.textContent = '✅ Đang chạy trên Cloudflare / Web độc lập — Kết nối trực tiếp tới Google Apps Script API.';
-      } else if (IS_GAS_ENV) {
-        apiStatusEl.textContent = '✅ Đang chạy trực tiếp trên Google Apps Script gắn với Google Sheets.';
-      } else {
-        apiStatusEl.textContent = '🧪 Đang ở Chế độ Xem trước. Khi đưa lên GitHub + Cloudflare Pages, hãy dán link /exec vào biến GAS_API_URL ở dòng 12 tệp app.js.';
-      }
-    }
-
-    renderStageQuickPills();
-    renderStudentTable();
-    renderHoldCardsSection();
-    renderQuickFeeCashierTable();
-    renderExpensesTable();
-    renderNotificationCenter();
-    renderFinanceCharts();
-
-    if (switchToTab) switchStaffTab(switchToTab);
-  });
-}
-
-function switchStaffTab(tab) {
-  STATE.activeStaffTab = tab;
-  var map = {
-    LIST: ['navListBtn', 'tabStaffList'],
-    HOLD: ['navHoldBtn', 'tabStaffHold'],
-    FINANCE: ['navFinanceBtn', 'tabStaffFinance'],
-    NOTIFY: ['navNotifyBtn', 'tabStaffNotify'],
-    SETTINGS: ['navSettingsBtn', 'tabStaffSettings'],
-    ADMIN: ['navAdminBtn', 'tabStaffAdmin']
-  };
-  Object.keys(map).forEach(function(k) {
-    var btn = document.getElementById(map[k][0]);
-    var sec = document.getElementById(map[k][1]);
-    var isHiddenAdmin = (k === 'ADMIN' && (!STATE.user || STATE.user.role !== 'ADMIN'));
-    if (isHiddenAdmin) {
-      btn.classList.add('hidden');
-      sec.classList.add('hidden');
-      return;
-    }
-    var active = (k === tab);
-    btn.className = active
-      ? 'px-3 py-2 rounded-xl text-xs font-bold transition bg-blue-700 text-white shadow-sm inline-flex items-center gap-1.5 whitespace-nowrap'
-      : 'px-3 py-2 rounded-xl text-xs font-bold transition text-slate-600 hover:bg-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap';
-    sec.classList.toggle('hidden', !active);
-  });
-
-  if (!IS_GAS_ENV && !getActiveGasApiUrl() && STATE.user && STATE.user.role !== 'STUDENT') {
-    if (tab === 'LIST' || tab === 'HOLD' || tab === 'FINANCE' || tab === 'NOTIFY' || tab === 'SETTINGS') {
-      updateDemoTopBarHighlight(tab);
-    }
-  }
-  if (tab === 'HOLD') renderHoldCardsSection();
-  if (tab === 'FINANCE') renderFinanceCharts();
-  if (tab === 'NOTIFY') renderNotificationCenter();
-  if (tab === 'SETTINGS') {
-    populateSettingsFormFromState();
-    updateSettingsLivePreview();
-  }
-  if (tab === 'ADMIN') loadAuthUsers();
-  refreshIcons();
-}
-
-function quickFilterFromKpi(stageVal, feeVal) {
-  document.getElementById('filterStage').value = stageVal;
-  document.getElementById('filterFee').value = feeVal;
-  switchStaffTab('LIST');
-  resetPageAndRenderTable();
-}
-
-function renderStageQuickPills() {
-  if (!STATE.dashboard) return;
-  var currentStage = document.getElementById('filterStage').value;
-  var counts = { ALL: STATE.dashboard.students.length, PENDING_APPROVAL: 0, WAITING_PRINT: 0, PRINTED: 0, DELIVERED: 0, OLD_CARD: 0 };
-  STATE.dashboard.students.forEach(function(s) {
-    if (counts[s.progressStage] !== undefined) counts[s.progressStage]++;
-  });
-
-  var pills = [
-    { key: 'ALL', label: 'Tất cả hồ sơ' },
-    { key: 'PENDING_APPROVAL', label: '⏳ Chờ duyệt' },
-    { key: 'OLD_CARD', label: '📦 Thẻ đang tồn' },
-    { key: 'WAITING_PRINT', label: '⚙️ Đang làm thẻ' },
-    { key: 'PRINTED', label: '✅ Đã có thẻ • Chờ nhận' },
-    { key: 'DELIVERED', label: '🪪 Đã trả thẻ' }
-  ];
-
-  var wrap = document.getElementById('stageQuickPills');
-  wrap.innerHTML = '';
-  pills.forEach(function(p) {
-    var active = (currentStage === p.key);
-    wrap.appendChild(el('button', {
-      type: 'button',
-      className: active
-        ? 'px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold shadow-xs transition inline-flex items-center gap-1.5'
-        : 'px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition inline-flex items-center gap-1.5',
-      onClick: function() {
-        document.getElementById('filterStage').value = p.key;
-        resetPageAndRenderTable();
-      }
-    }, [
-      el('span', { text: p.label }),
-      el('span', {
-        className: active
-          ? 'px-1.5 py-0.2 rounded-md bg-white/20 text-white text-[11px] font-extrabold'
-          : 'px-1.5 py-0.2 rounded-md bg-white text-slate-700 text-[11px] font-bold',
-        text: counts[p.key] || 0
-      })
-    ]));
-  });
-}
-
-function getFilteredStudentsForMainTable() {
-  if (!STATE.dashboard) return [];
-  var kw = document.getElementById('filterKeyword').value.trim().toLowerCase();
-  var blockFilter = document.getElementById('filterBlock').value;
-  var stageFilter = document.getElementById('filterStage').value;
-  var feeFilter = document.getElementById('filterFee').value;
-  var mailFilter = document.getElementById('filterMail').value;
-
-  return STATE.dashboard.students.filter(function(s) {
-    if (stageFilter !== 'ALL' && s.progressStage !== stageFilter) return false;
-    if (blockFilter !== 'ALL' && String(s.phong || '').toUpperCase().charAt(0) !== blockFilter) return false;
-    if (feeFilter === 'PAID' && !s.isPaid) return false;
-    if (feeFilter === 'UNPAID' && s.isPaid) return false;
-    var isMailed = Boolean(s.mailLog && s.mailLog.toUpperCase().indexOf('ĐÃ GỬI') === 0);
-    if (mailFilter === 'SENT' && !isMailed) return false;
-    if (mailFilter === 'UNSENT' && isMailed) return false;
-    if (kw) {
-      var hay = (s.stt + ' ' + s.mssv + ' ' + s.hoTen + ' ' + s.phong + ' ' + s.maThe + ' ' + s.nganh + ' ' + s.theXe).toLowerCase();
-      if (hay.indexOf(kw) === -1) return false;
-    }
-    return true;
-  });
-}
-
-// =========================================================================
-// PHÂN TRANG NÂNG CẤP (TỐI ĐA 100 SV/TRANG & NHẢY TRANG TRỰC TIẾP)
-// =========================================================================
-function resetPageAndRenderTable() {
-  STATE.currentPage = 1;
-  renderStageQuickPills();
-  renderStudentTable();
-}
-
-function changePageSize(newSizeVal) {
-  var parsed = parseInt(newSizeVal, 10) || 20;
-  parsed = Math.min(100, Math.max(1, parsed));
-  STATE.pageSize = parsed;
-  safeSetStorage('KTX_PAGE_SIZE', String(parsed));
-  STATE.currentPage = 1;
-  renderStudentTable();
-}
-
-function changeTablePage(delta) {
-  var filtered = getFilteredStudentsForMainTable();
-  var totalPages = Math.max(1, Math.ceil(filtered.length / STATE.pageSize));
-  STATE.currentPage = Math.min(totalPages, Math.max(1, STATE.currentPage + delta));
-  renderStudentTable();
-}
-
-function jumpToPage(pageVal) {
-  var filtered = getFilteredStudentsForMainTable();
-  var totalPages = Math.max(1, Math.ceil(filtered.length / STATE.pageSize));
-  var target = parseInt(pageVal, 10);
-  if (isNaN(target)) return;
-  STATE.currentPage = Math.min(totalPages, Math.max(1, target));
-  renderStudentTable();
-}
-
-function jumpToPageFromInput() {
-  var inp = document.getElementById('directPageInput');
-  if (!inp || !inp.value) return;
-  jumpToPage(inp.value);
-}
-
-function buildSmartPageNumbers(current, total) {
-  if (total <= 7) {
-    var arr = [];
-    for (var i = 1; i <= total; i++) arr.push(i);
-    return arr;
-  }
-  var pages = [1];
-  if (current > 3) pages.push('...');
-  var start = Math.max(2, current - 1);
-  var end = Math.min(total - 1, current + 1);
-  for (var p = start; p <= end; p++) pages.push(p);
-  if (current < total - 2) pages.push('...');
-  pages.push(total);
-  return pages;
-}
-
-function renderPaginationControls(totalItems, totalPages, startIdx) {
-  document.getElementById('tablePaginationNote').textContent =
-    'Hiển thị ' + (totalItems === 0 ? 0 : startIdx + 1) + '–' + Math.min(startIdx + STATE.pageSize, totalItems) + ' trên tổng số ' + totalItems + ' hồ sơ';
-  document.getElementById('pageIndicator').textContent = 'Trang ' + STATE.currentPage + ' / ' + totalPages;
-  document.getElementById('btnPrevPage').disabled = (STATE.currentPage <= 1);
-  document.getElementById('btnNextPage').disabled = (STATE.currentPage >= totalPages);
-
-  var psSelect = document.getElementById('pageSizeSelect');
-  if (psSelect) psSelect.value = String(STATE.pageSize);
-
-  var numWrap = document.getElementById('pageNumberButtons');
-  if (numWrap) {
-    numWrap.innerHTML = '';
-    var seq = buildSmartPageNumbers(STATE.currentPage, totalPages);
-    seq.forEach(function(item) {
-      if (item === '...') {
-        numWrap.appendChild(el('span', { className: 'px-1.5 text-slate-400 font-bold', text: '…' }));
-      } else {
-        var isCur = (item === STATE.currentPage);
-        numWrap.appendChild(el('button', {
-          type: 'button',
-          className: isCur
-            ? 'min-w-[32px] h-8 px-2.5 rounded-xl bg-blue-700 text-white font-extrabold text-xs shadow-xs'
-            : 'min-w-[32px] h-8 px-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs transition',
-          text: String(item),
-          onClick: function() { jumpToPage(item); }
-        }));
-      }
-    });
-  }
-
-  var directSelect = document.getElementById('directPageSelect');
-  if (directSelect) {
-    directSelect.innerHTML = '';
-    for (var pIdx = 1; pIdx <= totalPages; pIdx++) {
-      directSelect.appendChild(el('option', {
-        value: String(pIdx),
-        selected: pIdx === STATE.currentPage,
-        text: 'Trang ' + pIdx + ' / ' + totalPages
-      }));
-    }
-  }
-
-  var directInp = document.getElementById('directPageInput');
-  if (directInp) {
-    directInp.max = String(totalPages);
-    directInp.value = String(STATE.currentPage);
-  }
-}
-
-// =========================================================================
-// TÍCH CHỌN HÀNG LOẠT: TRẠNG THÁI + ĐÃ THANH TOÁN + GỬI MAIL 1,2,3
-// =========================================================================
-function syncBulkActionBar() {
-  var selectedIds = Object.keys(STATE.selectedRows).filter(function(k) { return STATE.selectedRows[k]; });
-  var bar = document.getElementById('bulkActionBar');
-  document.getElementById('bulkSelectedCount').textContent = selectedIds.length;
-  var tbCnt = document.getElementById('toolbarSelectedCount');
-  if (tbCnt) tbCnt.textContent = selectedIds.length;
-  var filteredLen = getFilteredStudentsForMainTable().length;
-  var btnAllLbl = document.getElementById('btnSelectAllFilteredLbl');
-  if (btnAllLbl) btnAllLbl.textContent = 'Tích chọn tất cả đang lọc (' + filteredLen + ')';
-  bar.classList.toggle('hidden', selectedIds.length === 0);
-}
-
-function selectAllFilteredRecords() {
-  var filtered = getFilteredStudentsForMainTable();
-  if (filtered.length === 0) {
-    showToast('Không có hồ sơ nào trong danh sách lọc hiện tại.', 'error');
-    return;
-  }
-  filtered.forEach(function(s) {
-    STATE.selectedRows[s.rowIndex] = true;
-  });
-  renderStudentTable();
-  showToast('Đã tích chọn toàn bộ ' + filtered.length + ' hồ sơ đang lọc!', 'info');
-}
-
-function applyBulkDropdownStage() {
-  var ids = getSelectedRowIndexNumbers();
-  if (ids.length === 0) {
-    showToast('Vui lòng tích chọn ít nhất 1 hồ sơ thẻ trong bảng trước khi cập nhật trạng thái.', 'error');
-    return;
-  }
-  var targetStage = document.getElementById('bulkTargetStageSelect').value;
-  var stageMeta = getStageBadgeMeta(targetStage);
-  askConfirm(
-    'Cập nhật trạng thái hàng loạt',
-    'Chuyển trạng thái của ' + ids.length + ' hồ sơ đã tích chọn sang "' + stageMeta.text + '"?',
-    function() {
-      runBulkStageUpdate(targetStage);
-    },
-    false
-  );
-}
-
-function toggleSelectRow(rowIndex, checked) {
-  if (checked) STATE.selectedRows[rowIndex] = true;
-  else delete STATE.selectedRows[rowIndex];
-  syncBulkActionBar();
-}
-
-function toggleSelectAllCurrentPage(checked) {
-  var filtered = getFilteredStudentsForMainTable();
-  var startIdx = (STATE.currentPage - 1) * STATE.pageSize;
-  var pageItems = filtered.slice(startIdx, startIdx + STATE.pageSize);
-  pageItems.forEach(function(s) {
-    if (checked) STATE.selectedRows[s.rowIndex] = true;
-    else delete STATE.selectedRows[s.rowIndex];
-  });
-  renderStudentTable();
-}
-
-function clearBulkSelection() {
-  STATE.selectedRows = {};
-  var chkAll = document.getElementById('chkSelectAllPage');
-  if (chkAll) chkAll.checked = false;
-  renderStudentTable();
-}
-
-function getSelectedRowIndexNumbers() {
-  return Object.keys(STATE.selectedRows)
-    .filter(function(k) { return STATE.selectedRows[k]; })
-    .map(function(k) { return Number(k); });
-}
-
-function runBulkStageUpdate(newStatus) {
-  var ids = getSelectedRowIndexNumbers();
-  if (ids.length === 0) return;
-  showLoader(true, 'Đang cập nhật trạng thái ' + ids.length + ' hồ sơ...');
-  callServer('batchUpdateCardProgress', [STATE.token, ids, newStatus], function(res) {
-    showLoader(false);
-    showToast(res.message, 'success');
-    STATE.selectedRows = {};
-    loadStaffDashboard('LIST');
-  });
-}
-
-function runBulkFeeCollect() {
-  var ids = getSelectedRowIndexNumbers();
-  if (ids.length === 0) {
-    showToast('Vui lòng tích chọn ít nhất 1 sinh viên trong danh sách để đánh dấu Đã thanh toán.', 'error');
-    return;
-  }
-  askConfirm(
-    'Xác nhận Đã thanh toán hàng loạt',
-    'Đánh dấu ĐÃ THU 30.000đ cho ' + ids.length + ' sinh viên đang tích chọn (Tổng lệ phí: ' + formatVND(ids.length * 30000) + ')?',
-    function() {
-      showLoader(true, 'Đang ghi nhận thanh toán hàng loạt...');
-      callServer('batchToggleCardFeeStatus', [STATE.token, ids, true], function(res) {
-        showLoader(false);
-        showToast(res.message, 'success');
-        STATE.selectedRows = {};
-        loadStaffDashboard(STATE.activeStaffTab);
-      });
-    },
-    false
-  );
-}
-
-function runBulkFeeUncollect() {
-  var ids = getSelectedRowIndexNumbers();
-  if (ids.length === 0) return;
-  askConfirm(
-    'Hoàn tác trạng thái thanh toán hàng loạt',
-    'Xóa đánh dấu thu lệ phí 30.000đ của ' + ids.length + ' hồ sơ đang chọn?',
-    function() {
-      showLoader(true, 'Đang hoàn tác trạng thái thu phí...');
-      callServer('batchToggleCardFeeStatus', [STATE.token, ids, false], function(res) {
-        showLoader(false);
-        showToast(res.message, 'info');
-        STATE.selectedRows = {};
-        loadStaffDashboard(STATE.activeStaffTab);
-      });
-    },
-    true
-  );
-}
-
-function openBulkMailModalFromList() {
-  var ids = getSelectedRowIndexNumbers();
-  if (ids.length === 0) {
-    showToast('Vui lòng tích chọn ít nhất 1 sinh viên trong bảng để gửi mail hàng loạt.', 'error');
-    return;
-  }
-  var cfg = STATE.mailSettings || DEFAULT_CLIENT_MAIL_SETTINGS;
-  document.getElementById('bulkMailChkE1').checked = cfg.useEmail1 !== false;
-  document.getElementById('bulkMailChkE2').checked = cfg.useEmail2 !== false;
-  document.getElementById('bulkMailChkE3').checked = cfg.useEmail3 !== false;
-  document.getElementById('bulkMailForceResend').checked = false;
-  document.getElementById('bulkMailAutoReady').checked = true;
-  document.getElementById('bulkMailSubjectSummary').textContent = cfg.subjectTemplate;
-  recalcBulkMailModalStats();
-  openModal('modalBulkMail');
-}
-
-function recalcBulkMailModalStats() {
-  var ids = getSelectedRowIndexNumbers();
-  var opts = {
-    useEmail1: document.getElementById('bulkMailChkE1').checked,
-    useEmail2: document.getElementById('bulkMailChkE2').checked,
-    useEmail3: document.getElementById('bulkMailChkE3').checked
-  };
-  var forceResend = document.getElementById('bulkMailForceResend').checked;
-  var addrTotal = 0;
-  var eligibleStudents = 0;
-  if (STATE.dashboard) {
-    STATE.dashboard.students.forEach(function(s) {
-      if (ids.indexOf(s.rowIndex) === -1) return;
-      var alreadySent = Boolean(s.mailLog && s.mailLog.toUpperCase().indexOf('ĐÃ GỬI') === 0);
-      if (!forceResend && alreadySent) return;
-      var ems = getValidEmailsOfStudent(s, opts);
-      if (ems.length > 0) {
-        eligibleStudents++;
-        addrTotal += ems.length;
-      }
-    });
-  }
-  document.getElementById('bulkMailSelectedCardsLbl').textContent =
-    ids.length + ' hồ sơ (Hợp lệ gửi: ' + eligibleStudents + ')';
-  document.getElementById('bulkMailTotalAddressesLbl').textContent = addrTotal + ' địa chỉ email';
-}
-
-function confirmExecuteBulkMailModal() {
-  var ids = getSelectedRowIndexNumbers();
-  if (ids.length === 0) return;
-  var opts = {
-    useEmail1: document.getElementById('bulkMailChkE1').checked,
-    useEmail2: document.getElementById('bulkMailChkE2').checked,
-    useEmail3: document.getElementById('bulkMailChkE3').checked,
-    autoMarkReady: document.getElementById('bulkMailAutoReady').checked
-  };
-  if (!opts.useEmail1 && !opts.useEmail2 && !opts.useEmail3) {
-    showToast('Vui lòng tích chọn ít nhất 1 cột Email (Email 1, 2 hoặc 3).', 'error');
-    return;
-  }
-  var forceResend = document.getElementById('bulkMailForceResend').checked;
-  closeModal('modalBulkMail');
-  showLoader(true, 'Đang gửi email hàng loạt tới các kênh đã chọn...');
-  callServer('sendSelectedEmails', [STATE.token, ids, forceResend, opts], function(res) {
-    showLoader(false);
-    showToast(res.message, 'success');
-    STATE.selectedRows = {};
-    loadStaffDashboard('LIST');
-  });
-}
-
-function runBulkSendEmails() {
-  openBulkMailModalFromList();
-}
-
-// =========================================================================
-// RENDER BẢNG DANH SÁCH SINH VIÊN CHÍNH
-// =========================================================================
-function renderStudentTable() {
-  if (!STATE.dashboard) return;
-  var filtered = getFilteredStudentsForMainTable();
-  var total = filtered.length;
-  var totalPages = Math.max(1, Math.ceil(total / STATE.pageSize));
-  if (STATE.currentPage > totalPages) STATE.currentPage = totalPages;
-
-  var startIdx = (STATE.currentPage - 1) * STATE.pageSize;
-  var pageItems = filtered.slice(startIdx, startIdx + STATE.pageSize);
-  var isAdmin = STATE.user && STATE.user.role === 'ADMIN';
-  var tbody = document.getElementById('studentTableBody');
-  tbody.innerHTML = '';
-
-  var allOnPageChecked = pageItems.length > 0 && pageItems.every(function(s) { return Boolean(STATE.selectedRows[s.rowIndex]); });
-  document.getElementById('chkSelectAllPage').checked = allOnPageChecked;
-  syncBulkActionBar();
-
-  if (pageItems.length === 0) {
-    tbody.appendChild(el('tr', null, [
-      el('td', { colspan: '10', className: 'py-10 text-center text-slate-400 text-sm', text: 'Không tìm thấy hồ sơ sinh viên phù hợp điều kiện lọc.' })
-    ]));
-  }
-
-  pageItems.forEach(function(s) {
-    var stageSelect = el('select', {
-      className: 'px-2.5 py-1.5 rounded-xl border text-xs font-bold focus:outline-none focus:ring-2 focus:ring-blue-600 ' +
-        (s.progressStage === 'OLD_CARD' ? 'border-orange-300 bg-orange-50 text-orange-900' : 'border-slate-300 bg-white text-slate-800'),
-      onChange: function(e) { changeProgress(s.rowIndex, e.target.value); }
-    }, [
-      el('option', { value: 'PENDING_APPROVAL', selected: s.progressStage === 'PENDING_APPROVAL', text: '⏳ Chờ duyệt' }),
-      el('option', { value: 'WAITING_PRINT', selected: s.progressStage === 'WAITING_PRINT', text: '⚙️ Đang làm thẻ' }),
-      el('option', { value: 'PRINTED', selected: s.progressStage === 'PRINTED', text: '✅ Đã có thẻ • Chờ nhận' }),
-      el('option', { value: 'DELIVERED', selected: s.progressStage === 'DELIVERED', text: '🪪 Đã trả thẻ' }),
-      el('option', { value: 'OLD_CARD', selected: s.progressStage === 'OLD_CARD', text: '📦 Thẻ đang tồn' })
-    ]);
-
-    var feeBtn = s.isPaid
-      ? el('button', {
-          type: 'button',
-          title: s.feeLog || 'Bấm để hoàn tác thu phí',
-          className: 'whitespace-nowrap px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold hover:bg-emerald-100 transition',
-          text: '✅ Đã thu 30k',
-          onClick: function() { toggleFee(s.rowIndex, false); }
-        })
-      : el('button', {
-          type: 'button',
-          className: 'whitespace-nowrap px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-2xs transition',
-          text: '💵 Thu 30.000đ',
-          onClick: function() { toggleFee(s.rowIndex, true); }
-        });
-
-    var mailSent = s.mailLog && s.mailLog.toUpperCase().indexOf('ĐÃ GỬI') === 0;
-    var mailErr = s.mailLog && s.mailLog.toUpperCase().indexOf('LỖI') === 0;
-    var isHoldRow = Boolean(s.isHoldMatch || s.progressStage === 'OLD_CARD');
-
-    var tr = el('tr', {
-      className: (STATE.selectedRows[s.rowIndex] ? 'bg-blue-50/70 ' : (isHoldRow ? 'bg-orange-50/35 ' : '')) + 'hover:bg-slate-50/90 transition'
-    }, [
-      el('td', { className: 'py-2.5 px-3 text-center' }, [
-        el('input', {
-          type: 'checkbox',
-          checked: Boolean(STATE.selectedRows[s.rowIndex]),
-          className: 'rounded border-slate-300 text-blue-700 focus:ring-blue-600',
-          onChange: function(e) { toggleSelectRow(s.rowIndex, e.target.checked); }
-        })
-      ]),
-      el('td', { className: 'py-2.5 px-2.5 font-extrabold text-slate-700', text: '#' + s.stt }),
-      el('td', { className: 'py-2.5 px-2.5' }, [
-        el('div', {
-          className: 'relative inline-block cursor-pointer',
-          title: 'Bấm để xem hoặc đổi ảnh 3×4',
-          onClick: function() { openPhotoModalByRow(s.rowIndex); }
-        }, [
-          makeSafeAvatarImg(s, 'object-cover rounded-lg border border-slate-300 bg-slate-100', 'height:50px;width:38px;'),
-          !s.linkAnh ? el('span', { title: 'Chưa đính kèm link ảnh Drive', className: 'absolute -top-1 -right-1 w-3 h-3 rounded-full bg-amber-500 border-2 border-white' }) : null
-        ])
-      ]),
-      el('td', { className: 'py-2.5 px-3' }, [
-        el('div', { className: 'flex flex-wrap items-center gap-1.5' }, [
-          el('button', {
-            type: 'button',
-            className: 'font-bold text-slate-900 hover:text-blue-700 text-left transition',
-            text: s.hoTen || '(Chưa có tên)',
-            onClick: function() { openEditStudentModal(s.rowIndex); }
-          }),
-          isHoldRow ? el('span', {
-            title: s.holdCardNote || 'MSSV nằm trong Danh sách Thẻ tồn',
-            className: 'px-2 py-0.5 rounded-full bg-orange-100 text-orange-900 border border-orange-300 text-[10px] font-extrabold',
-            text: '📦 Thẻ đang tồn'
-          }) : null
-        ]),
-        el('div', { className: 'text-xs text-slate-500', text: s.mssv + (s.ngaySinh ? ' • ' + s.ngaySinh : '') })
-      ]),
-      el('td', { className: 'py-2.5 px-3' }, [
-        el('span', { className: 'inline-block px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 font-extrabold text-xs', text: s.phong }),
-        s.theXe ? el('span', { className: 'ml-1 inline-block px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 text-[11px] font-semibold', text: '🚲 ' + s.theXe }) : null,
-        el('div', { className: 'text-[11px] text-slate-500 mt-0.5 truncate max-w-[165px]', text: s.nganh || '--' })
-      ]),
-      el('td', { className: 'py-2.5 px-3' }, [
-        el('span', {
-          className: isHoldRow
-            ? 'px-2.5 py-1 rounded-full bg-orange-50 text-orange-900 font-extrabold text-xs border border-orange-300'
-            : 'px-2.5 py-1 rounded-full bg-blue-50 text-blue-800 font-extrabold text-xs border border-blue-200/80',
-          text: s.maThe
-        })
-      ]),
-      el('td', { className: 'py-2.5 px-3' }, [stageSelect]),
-      el('td', { className: 'py-2.5 px-3' }, [feeBtn]),
-      el('td', { className: 'py-2.5 px-3' }, [
-        el('div', null, [
-          el('span', {
-            title: s.mailLog || '',
-            className: mailSent
-              ? 'inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[11px] font-bold'
-              : (mailErr ? 'inline-flex items-center px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 text-[11px] font-bold' : 'text-[11px] text-slate-400 font-medium'),
-            text: mailSent ? '✓ Đã gửi mail' : (s.mailLog || 'Chưa gửi')
-          })
-        ]),
-        el('div', {
-          className: 'text-[10px] text-slate-400 mt-0.5',
-          title: getValidEmailsOfStudent(s, { useEmail1: true, useEmail2: true, useEmail3: true }).join(', '),
-          text: getValidEmailsOfStudent(s, { useEmail1: true, useEmail2: true, useEmail3: true }).length + ' địa chỉ email'
-        })
-      ]),
-      el('td', { className: 'py-2.5 px-3 text-right whitespace-nowrap space-x-1' }, [
-        el('button', {
-          type: 'button',
-          title: 'Chi tiết & Sửa hồ sơ',
-          className: 'px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-xs',
-          text: '✏️',
-          onClick: function() { openEditStudentModal(s.rowIndex); }
-        }),
-        el('button', {
-          type: 'button',
-          title: 'Cập nhật ảnh thẻ 3×4',
-          className: 'px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-blue-50 text-xs',
-          text: '🖼️',
-          onClick: function() { openPhotoModalByRow(s.rowIndex); }
-        }),
-        el('button', {
-          type: 'button',
-          title: 'Gửi email thông báo nhận thẻ',
-          className: 'px-2 py-1.5 rounded-lg border border-slate-200 hover:bg-amber-50 text-xs',
-          text: '📧',
-          onClick: function() { confirmSendSingleMail(s.rowIndex, s.hoTen); }
-        }),
-        isAdmin ? el('button', {
-          type: 'button',
-          title: 'Xóa hồ sơ',
-          className: 'px-2 py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs',
-          text: '🗑️',
-          onClick: function() { confirmDeleteRow(s.rowIndex, s.hoTen); }
-        }) : null
-      ])
-    ]);
-
-    tbody.appendChild(tr);
-  });
-
-  renderPaginationControls(total, totalPages, startIdx);
-}
-
-// =========================================================================
-// PHÂN HỆ MỚI: QUẢN LÝ DANH SÁCH MSSV TỒN THẺ (DS_THE_TON)
-// =========================================================================
-function renderHoldCardsSection() {
-  if (!STATE.dashboard) return;
-  var holdList = STATE.dashboard.holdCards || [];
-  var kw = (document.getElementById('holdSearchKeyword') ? document.getElementById('holdSearchKeyword').value : '').trim().toLowerCase();
-  var stFilter = document.getElementById('holdStatusFilter') ? document.getElementById('holdStatusFilter').value : 'ALL';
-
-  var activeCnt = 0, claimedCnt = 0;
-  holdList.forEach(function(h) {
-    if (h.isClaimed) claimedCnt++; else activeCnt++;
-  });
-  var matchedReqCnt = STATE.dashboard.students.filter(function(s) {
-    return s.progressStage === 'OLD_CARD' || s.isHoldMatch;
-  }).length;
-
-  document.getElementById('holdStatActive').textContent = activeCnt;
-  document.getElementById('holdStatMatchedRequests').textContent = matchedReqCnt;
-  document.getElementById('holdStatClaimed').textContent = claimedCnt;
-
-  var filtered = holdList.filter(function(h) {
-    if (stFilter === 'ACTIVE' && h.isClaimed) return false;
-    if (stFilter === 'CLAIMED' && !h.isClaimed) return false;
-    if (kw) {
-      var hay = (h.mssv + ' ' + h.hoTen + ' ' + h.phong + ' ' + h.maTheTon + ' ' + h.note).toLowerCase();
-      if (hay.indexOf(kw) === -1) return false;
-    }
-    return true;
-  });
-
-  var tbody = document.getElementById('holdTableBody');
-  if (!tbody) return;
-  tbody.innerHTML = '';
-
-  if (filtered.length === 0) {
-    tbody.appendChild(el('tr', null, [
-      el('td', { colspan: '5', className: 'py-10 text-center text-slate-400 text-xs', text: 'Chưa có MSSV nào trong bộ lọc danh sách thẻ tồn.' })
-    ]));
-    return;
-  }
-
-  filtered.forEach(function(h) {
-    tbody.appendChild(el('tr', { className: 'hover:bg-slate-50 transition' }, [
-      el('td', { className: 'py-2.5 px-3' }, [
-        el('div', { className: 'font-extrabold text-slate-900', text: h.mssv }),
-        el('div', { className: 'text-[10px] text-slate-400', text: h.dateAdded ? ('Ngày nạp: ' + h.dateAdded) : '' })
-      ]),
-      el('td', { className: 'py-2.5 px-3' }, [
-        el('div', { className: 'font-bold text-slate-800', text: h.hoTen || '(Chưa ghi tên)' }),
-        h.phong ? el('span', { className: 'inline-block mt-0.5 px-2 py-0.2 rounded bg-slate-100 text-blue-800 font-extrabold text-[11px]', text: 'Phòng ' + h.phong }) : null
-      ]),
-      el('td', { className: 'py-2.5 px-3' }, [
-        el('span', { className: 'px-2 py-0.5 rounded-md bg-orange-50 text-orange-900 border border-orange-200 font-extrabold text-xs', text: h.maTheTon || 'Thẻ tồn' }),
-        el('div', { className: 'text-[11px] text-slate-500 mt-0.5', text: h.note || '' })
-      ]),
-      el('td', { className: 'py-2.5 px-3' }, [
-        el('span', {
-          className: h.isClaimed
-            ? 'px-2.5 py-1 rounded-full bg-teal-50 text-teal-800 border border-teal-200 text-[11px] font-bold'
-            : 'px-2.5 py-1 rounded-full bg-orange-100 text-orange-900 border border-orange-300 text-[11px] font-extrabold',
-          text: h.isClaimed ? '✅ Đã trả thẻ' : '📦 Đang tồn'
-        })
-      ]),
-      el('td', { className: 'py-2.5 px-3 text-right whitespace-nowrap space-x-1' }, [
-        !h.isClaimed ? el('button', {
-          type: 'button',
-          title: 'Mở thử form làm thẻ mới với MSSV này để xem cảnh báo Thẻ đang tồn',
-          className: 'px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[11px] font-bold transition',
-          text: '🧪 Thử test đăng ký',
-          onClick: function() { testHoldMssvInModal(h); }
-        }) : null,
-        el('button', {
-          type: 'button',
-          className: h.isClaimed
-            ? 'px-2.5 py-1 rounded-lg border border-slate-300 text-slate-600 text-[11px] font-semibold'
-            : 'px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold transition',
-          text: h.isClaimed ? 'Hoàn tác' : '✓ Đã trả thẻ',
-          onClick: function() { toggleHoldCardClaimed(h.rowIndex, !h.isClaimed); }
-        }),
-        el('button', {
-          type: 'button',
-          title: 'Xóa khỏi danh sách thẻ tồn',
-          className: 'px-2 py-1 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs',
-          text: '🗑️',
-          onClick: function() { confirmDeleteHoldCard(h.rowIndex, h.mssv); }
-        })
-      ])
-    ]));
-  });
-}
-
-function submitBulkHoldCards() {
-  var raw = document.getElementById('holdBulkTextarea').value;
-  var defNote = document.getElementById('holdBulkDefaultNote').value;
-  if (!String(raw || '').trim()) {
-    showToast('Vui lòng dán danh sách MSSV tồn thẻ vào ô nhập liệu.', 'error');
-    return;
-  }
-  showLoader(true, 'Đang nạp danh sách MSSV tồn thẻ...');
-  callServer('addHoldCardsBulk', [STATE.token, { rawLines: raw, defaultNote: defNote }], function(res) {
-    showLoader(false);
-    document.getElementById('holdBulkTextarea').value = '';
-    showToast(res.message, 'success');
-    loadStaffDashboard('HOLD');
-  });
-}
-
-function submitSingleHoldCard() {
-  var mssv = document.getElementById('holdSingleMssv').value.trim();
-  if (!mssv) {
-    showToast('Vui lòng nhập Mã số sinh viên (MSSV) tồn thẻ.', 'error');
-    return;
-  }
-  var payload = {
-    mssv: mssv,
-    hoTen: document.getElementById('holdSingleName').value.trim(),
-    phong: document.getElementById('holdSingleRoom').value.trim(),
-    maTheTon: document.getElementById('holdSingleCode').value.trim(),
-    note: document.getElementById('holdSingleNote').value.trim() || 'Thẻ tồn tại Văn phòng Khu A'
-  };
-  showLoader(true, 'Đang lưu MSSV vào kho thẻ tồn...');
-  callServer('addHoldCardsBulk', [STATE.token, payload], function(res) {
-    showLoader(false);
-    ['holdSingleMssv', 'holdSingleName', 'holdSingleRoom', 'holdSingleCode', 'holdSingleNote'].forEach(function(id) {
-      document.getElementById(id).value = '';
-    });
-    showToast(res.message, 'success');
-    loadStaffDashboard('HOLD');
-  });
-}
-
-function toggleHoldCardClaimed(rowIndex, setClaimed) {
-  showLoader(true, 'Đang cập nhật trạng thái thẻ tồn...');
-  callServer('markHoldCardClaimed', [STATE.token, rowIndex, setClaimed], function(res) {
-    showLoader(false);
-    showToast(res.message, 'success');
-    loadStaffDashboard('HOLD');
-  });
-}
-
-function confirmDeleteHoldCard(rowIndex, mssv) {
-  askConfirm('Xóa MSSV khỏi kho thẻ tồn', 'Xác nhận xóa MSSV "' + mssv + '" khỏi danh sách cảnh báo tồn thẻ?', function() {
-    showLoader(true, 'Đang xóa khỏi danh sách thẻ tồn...');
-    callServer('deleteHoldCardItem', [STATE.token, rowIndex], function(res) {
-      showLoader(false);
-      showToast(res.message, 'success');
-      loadStaffDashboard('HOLD');
-    });
-  }, true);
-}
-
-function testHoldMssvInModal(holdItem) {
-  openModal('modalAddCard');
-  document.getElementById('mMssv').value = holdItem.mssv || '';
-  document.getElementById('mHoTen').value = holdItem.hoTen || '';
-  document.getElementById('mPhong').value = holdItem.phong || '';
-  onTypeNewRequestMssv('m');
-}
-
-// Xuất CSV danh sách đang lọc
-function exportFilteredStudentsCSV() {
-  var list = getFilteredStudentsForMainTable();
-  if (list.length === 0) {
-    showToast('Không có hồ sơ nào trong bộ lọc hiện tại để xuất CSV.', 'error');
-    return;
-  }
-  var headers = ['STT', 'MSSV', 'Họ và tên', 'Ngày sinh', 'Phòng', 'Ngành', 'Mã thẻ', 'Thẻ xe', 'Trạng thái', 'Lệ phí 30.000đ', 'Thông báo Mail', 'Email 1', 'Email 2', 'Email 3'];
-  var rows = [headers.join(',')];
-  list.forEach(function(s) {
-    var cols = [
-      s.stt,
-      s.mssv,
-      s.hoTen,
-      s.ngaySinh,
-      s.phong,
-      s.nganh,
-      s.maThe,
-      s.theXe,
-      s.progressLabel,
-      s.isPaid ? 'Đã thu 30.000đ' : 'Chưa thu',
-      s.mailLog || 'Chưa gửi',
-      s.email1,
-      s.email2,
-      s.email3
-    ].map(function(val) {
-      var str = String(val === undefined || val === null ? '' : val).replace(/"/g, '""');
-      return '"' + str + '"';
-    });
-    rows.push(cols.join(','));
-  });
-
-  var csvContent = '\uFEFF' + rows.join('\n');
-  var blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  var url = URL.createObjectURL(blob);
-  var a = document.createElement('a');
-  a.href = url;
-  a.download = 'DS_The_Noi_Tru_KTX_2026.csv';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-  showToast('Đã xuất ' + list.length + ' hồ sơ ra tệp CSV!', 'success');
-}
-
-// =========================================================================
-// TAB 2: THU PHÍ TẠI QUẦY, TÍCH ĐÃ THANH TOÁN HÀNG LOẠT & SỔ CHI VẬN HÀNH
-// =========================================================================
-function getFilteredCashierList() {
-  if (!STATE.dashboard) return [];
-  var kw = document.getElementById('feeQuickSearch').value.trim().toLowerCase();
-  var mode = document.getElementById('feeQuickFilter').value;
-
-  return STATE.dashboard.students.filter(function(s) {
-    if (mode === 'UNPAID' && s.isPaid) return false;
-    if (mode === 'READY_UNPAID' && (s.isPaid || s.progressStage !== 'PRINTED')) return false;
-    if (mode === 'PAID' && !s.isPaid) return false;
-    if (kw) {
-      var hay = (s.stt + ' ' + s.mssv + ' ' + s.hoTen + ' ' + s.phong + ' ' + s.maThe).toLowerCase();
-      if (hay.indexOf(kw) === -1) return false;
-    }
-    return true;
-  });
-}
-
-function toggleSelectAllCashier(checked) {
-  var list = getFilteredCashierList();
-  list.forEach(function(s) {
-    if (checked) STATE.cashierSelectedRows[s.rowIndex] = true;
-    else delete STATE.cashierSelectedRows[s.rowIndex];
-  });
-  renderQuickFeeCashierTable();
-}
-
-function runCashierBulkPay() {
-  var ids = Object.keys(STATE.cashierSelectedRows)
-    .filter(function(k) { return STATE.cashierSelectedRows[k]; })
-    .map(function(k) { return Number(k); });
-  if (ids.length === 0) {
-    showToast('Vui lòng tích chọn ít nhất 1 sinh viên trong bảng thu phí bên dưới.', 'error');
-    return;
-  }
-  askConfirm(
-    'Xác nhận Đã thanh toán hàng loạt',
-    'Ghi nhận ĐÃ THU 30.000đ cho ' + ids.length + ' sinh viên đã chọn tại bàn thu phí (Tổng: ' + formatVND(ids.length * 30000) + ')?',
-    function() {
-      showLoader(true, 'Đang cập nhật thanh toán hàng loạt...');
-      callServer('batchToggleCardFeeStatus', [STATE.token, ids, true], function(res) {
-        showLoader(false);
-        STATE.cashierSelectedRows = {};
-        showToast(res.message, 'success');
-        loadStaffDashboard('FINANCE');
-      });
-    },
-    false
-  );
-}
-
-function renderQuickFeeCashierTable() {
-  if (!STATE.dashboard) return;
-  var list = getFilteredCashierList();
-  var tbody = document.getElementById('quickFeeTableBody');
-  tbody.innerHTML = '';
-
-  var selectedCashierCount = Object.keys(STATE.cashierSelectedRows).filter(function(k) { return STATE.cashierSelectedRows[k]; }).length;
-  var bulkBtn = document.getElementById('btnCashierBulkPay');
-  if (bulkBtn) bulkBtn.textContent = '💵 Đã thanh toán hàng loạt (' + selectedCashierCount + ')';
-
-  var chkAll = document.getElementById('chkCashierSelectAll');
-  if (chkAll) {
-    chkAll.checked = list.length > 0 && list.every(function(s) { return Boolean(STATE.cashierSelectedRows[s.rowIndex]); });
-  }
-
-  if (list.length === 0) {
-    tbody.appendChild(el('tr', null, [
-      el('td', { colspan: '8', className: 'py-8 text-center text-slate-400 text-xs', text: 'Không có hồ sơ nào trong danh sách thu phí này.' })
-    ]));
-    return;
-  }
-
-  list.forEach(function(s) {
-    var meta = getStageBadgeMeta(s.progressStage);
-    tbody.appendChild(el('tr', { className: (STATE.cashierSelectedRows[s.rowIndex] ? 'bg-emerald-50/50 ' : '') + 'hover:bg-slate-50 transition' }, [
-      el('td', { className: 'py-2.5 px-3 text-center' }, [
-        el('input', {
-          type: 'checkbox',
-          checked: Boolean(STATE.cashierSelectedRows[s.rowIndex]),
-          className: 'rounded border-slate-300 text-emerald-600',
-          onChange: function(ev) {
-            if (ev.target.checked) STATE.cashierSelectedRows[s.rowIndex] = true;
-            else delete STATE.cashierSelectedRows[s.rowIndex];
-            renderQuickFeeCashierTable();
-          }
-        })
-      ]),
-      el('td', { className: 'py-2.5 px-3 font-bold text-slate-700', text: '#' + s.stt }),
-      el('td', { className: 'py-2.5 px-3' }, [
-        el('div', { className: 'font-bold text-slate-900', text: s.hoTen }),
-        el('div', { className: 'text-xs text-slate-500', text: s.mssv })
-      ]),
-      el('td', { className: 'py-2.5 px-3 font-extrabold text-blue-800', text: s.phong }),
-      el('td', { className: 'py-2.5 px-3 font-bold text-slate-800', text: s.maThe }),
-      el('td', { className: 'py-2.5 px-3' }, [
-        el('span', { className: 'px-2.5 py-1 rounded-full border text-[11px] font-bold ' + meta.cls, text: meta.text })
-      ]),
-      el('td', { className: 'py-2.5 px-3 text-xs text-slate-600', text: s.feeLog || 'Chưa thu (30.000đ)' }),
-      el('td', { className: 'py-2.5 px-3 text-right whitespace-nowrap space-x-1.5' }, [
-        !s.isPaid ? el('button', {
-          type: 'button',
-          className: 'px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition',
-          text: '💵 Thu 30.000đ',
-          onClick: function() { toggleFee(s.rowIndex, true); }
-        }) : el('button', {
-          type: 'button',
-          className: 'px-3 py-1.5 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-600 text-xs font-semibold transition',
-          text: 'Hoàn tác',
-          onClick: function() { toggleFee(s.rowIndex, false); }
-        }),
-        (!s.isPaid && s.progressStage !== 'DELIVERED') ? el('button', {
-          type: 'button',
-          className: 'px-3 py-1.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold transition',
-          text: '🪪 Thu 30k & Trả thẻ',
-          onClick: function() { collectFeeAndDeliver(s.rowIndex); }
-        }) : null
-      ])
-    ]));
-  });
-}
-
-function collectFeeAndDeliver(rowIndex) {
-  showLoader(true, 'Đang ghi nhận thu 30.000đ và bàn giao thẻ...');
-  callServer('toggleCardFeeStatus', [STATE.token, rowIndex, true], function() {
-    callServer('updateCardProgress', [STATE.token, rowIndex, 'DELIVERED'], function() {
-      showLoader(false);
-      showToast('Đã ghi nhận thu 30.000đ và chuyển trạng thái Đã trả thẻ!', 'success');
-      loadStaffDashboard(STATE.activeStaffTab);
-    });
-  });
-}
-
-function renderFinanceCharts() {
-  if (!STATE.dashboard || typeof Chart === 'undefined') return;
-  var st = STATE.dashboard.stats;
-
-  var ctx1 = document.getElementById('feeDoughnutChart');
-  if (ctx1) {
-    if (STATE.feeChart) STATE.feeChart.destroy();
-    STATE.feeChart = new Chart(ctx1, {
-      type: 'doughnut',
-      data: {
-        labels: ['Đã thu 30.000đ (' + st.paidCount + ')', 'Chưa thu (' + st.unpaidCount + ')'],
-        datasets: [{
-          data: [st.paidCount, st.unpaidCount],
-          backgroundColor: ['#059669', '#f59e0b'],
-          borderWidth: 2,
-          borderColor: '#ffffff'
-        }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        cutout: '66%',
-        plugins: {
-          legend: { position: 'bottom', labels: { font: { size: 12, weight: '600' } } }
+          });
+        } catch (netErr) {
+          throw new Error('Không kết nối được tới máy chủ Google Apps Script. Vui lòng kiểm tra kết nối mạng hoặc đường dẫn GAS_API_URL (/exec).');
         }
-      }
-    });
-  }
 
-  var ctx2 = document.getElementById('financeBarChart');
-  if (ctx2) {
-    if (STATE.financeChart) STATE.financeChart.destroy();
-    STATE.financeChart = new Chart(ctx2, {
-      type: 'bar',
-      data: {
-        labels: ['Đã thu thực tế', 'Chờ thu dự kiến', 'Chi phí vận hành', 'Tồn quỹ ròng'],
-        datasets: [{
-          label: 'Số tiền (VNĐ)',
-          data: [st.totalRevenue, st.expectedUnpaidRevenue, st.totalExpense, st.netBalance],
-          backgroundColor: ['#10b981', '#fbbf24', '#f43f5e', '#2563eb'],
-          borderRadius: 8,
-          maxBarThickness: 48
-        }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: { display: false }
-        },
-        scales: {
-          y: {
-            beginAtZero: true,
-            ticks: {
-              callback: function(v) { return Number(v).toLocaleString('vi-VN') + 'đ'; }
-            }
-          }
+        const rawText = await resp.text();
+        let packet;
+        try {
+          packet = JSON.parse(rawText);
+        } catch (parseErr) {
+          throw new Error('Phản hồi từ Google Apps Script chưa đúng định dạng JSON. Hãy kiểm tra quyền triển khai Web App: Execute as = Me (Tôi), Who has access = Anyone (Bất kỳ ai).');
         }
-      }
-    });
-  }
-}
-
-// =========================================================================
-// TAB 3: TRUNG TÂM GỬI THÔNG BÁO NHẬN THẺ NỘI TRÚ (EMAIL 1, 2, 3)
-// =========================================================================
-function getNotifyCenterChannelOpts() {
-  var c1 = document.getElementById('ntfChkEmail1');
-  var c2 = document.getElementById('ntfChkEmail2');
-  var c3 = document.getElementById('ntfChkEmail3');
-  return {
-    useEmail1: c1 ? c1.checked : true,
-    useEmail2: c2 ? c2.checked : true,
-    useEmail3: c3 ? c3.checked : true
-  };
-}
-
-function syncNotifyChannelCheckboxesFromSettings() {
-  var cfg = STATE.mailSettings || DEFAULT_CLIENT_MAIL_SETTINGS;
-  var c1 = document.getElementById('ntfChkEmail1');
-  var c2 = document.getElementById('ntfChkEmail2');
-  var c3 = document.getElementById('ntfChkEmail3');
-  if (c1) c1.checked = cfg.useEmail1 !== false;
-  if (c2) c2.checked = cfg.useEmail2 !== false;
-  if (c3) c3.checked = cfg.useEmail3 !== false;
-}
-
-function getFilteredNotifyStudents() {
-  if (!STATE.dashboard) return [];
-  var mode = document.getElementById('notifyQueueMode').value;
-  var kw = document.getElementById('notifyKeyword').value.trim().toLowerCase();
-  var chOpts = getNotifyCenterChannelOpts();
-
-  return STATE.dashboard.students.filter(function(s) {
-    var emails = getValidEmailsOfStudent(s, chOpts);
-    var isMailed = Boolean(s.mailLog && s.mailLog.toUpperCase().indexOf('ĐÃ GỬI') === 0);
-
-    if (mode === 'READY_UNMAILED' && !(s.progressStage === 'PRINTED' && !isMailed && emails.length > 0)) return false;
-    if (mode === 'READY_ALL' && s.progressStage !== 'PRINTED') return false;
-    if (mode === 'HOLD_CARDS' && s.progressStage !== 'OLD_CARD') return false;
-    if (mode === 'ALL_UNMAILED' && (isMailed || s.progressStage === 'DELIVERED')) return false;
-    if (mode === 'MISSING_EMAIL' && emails.length > 0) return false;
-
-    if (kw) {
-      var hay = (s.stt + ' ' + s.hoTen + ' ' + s.mssv + ' ' + s.phong + ' ' + s.maThe).toLowerCase();
-      if (hay.indexOf(kw) === -1) return false;
-    }
-    return true;
-  });
-}
-
-function onChangeNotifyQueueMode() {
-  var mode = document.getElementById('notifyQueueMode').value;
-  document.getElementById('chkForceResendCenter').checked = (mode === 'READY_ALL');
-  STATE.notifySelectedRows = {};
-  var chOpts = getNotifyCenterChannelOpts();
-  var list = getFilteredNotifyStudents();
-  if (mode === 'READY_UNMAILED' || mode === 'HOLD_CARDS') {
-    list.forEach(function(s) {
-      if (getValidEmailsOfStudent(s, chOpts).length > 0) STATE.notifySelectedRows[s.rowIndex] = true;
-    });
-  }
-  renderNotificationCenter();
-}
-
-function toggleSelectAllNotifyQueue(checked) {
-  var chOpts = getNotifyCenterChannelOpts();
-  var list = getFilteredNotifyStudents();
-  list.forEach(function(s) {
-    if (checked && getValidEmailsOfStudent(s, chOpts).length > 0) {
-      STATE.notifySelectedRows[s.rowIndex] = true;
-    } else {
-      delete STATE.notifySelectedRows[s.rowIndex];
-    }
-  });
-  renderNotificationCenter();
-}
-
-function buildEmailChannelBadges(s, chOpts) {
-  var items = [
-    { tag: 'E1', val: s.email1, on: chOpts.useEmail1 },
-    { tag: 'E2', val: s.email2, on: chOpts.useEmail2 },
-    { tag: 'E3', val: s.email3, on: chOpts.useEmail3 }
-  ];
-  var nodes = [];
-  items.forEach(function(it) {
-    var clean = String(it.val || '').trim();
-    if (!clean) return;
-    nodes.push(el('div', {
-      className: it.on
-        ? 'text-[11px] text-slate-700 truncate max-w-[205px]'
-        : 'text-[11px] text-slate-400 line-through truncate max-w-[205px]',
-      title: it.tag + ': ' + clean
-    }, [
-      el('span', {
-        className: it.on
-          ? 'inline-block px-1 py-0.2 mr-1 rounded bg-blue-100 text-blue-900 font-extrabold text-[10px]'
-          : 'inline-block px-1 py-0.2 mr-1 rounded bg-slate-100 text-slate-500 font-bold text-[10px]',
-        text: it.tag
-      }),
-      clean
-    ]));
-  });
-  if (nodes.length === 0) {
-    nodes.push(el('span', { className: 'text-xs font-bold text-rose-600', text: '⚠ Chưa có Email 1, 2, 3' }));
-  }
-  return nodes;
-}
-
-function renderNotificationCenter() {
-  if (!STATE.dashboard) return;
-  var all = STATE.dashboard.students;
-  var chOpts = getNotifyCenterChannelOpts();
-  var readyUnmailed = 0, sentTotal = 0, notifiedWaiting = 0;
-
-  all.forEach(function(s) {
-    var isMailed = Boolean(s.mailLog && s.mailLog.toUpperCase().indexOf('ĐÃ GỬI') === 0);
-    if (isMailed) sentTotal++;
-    if (s.progressStage === 'PRINTED' && !isMailed) readyUnmailed++;
-    if (s.progressStage === 'PRINTED' && isMailed) notifiedWaiting++;
-  });
-
-  document.getElementById('ntfReadyUnmailed').textContent = readyUnmailed;
-  document.getElementById('ntfTotalSent').textContent = sentTotal;
-  document.getElementById('ntfNotifiedWaiting').textContent = notifiedWaiting;
-  document.getElementById('ntfQuotaRemain').textContent = STATE.dashboard.quota !== undefined ? STATE.dashboard.quota : '--';
-
-  var queue = getFilteredNotifyStudents();
-  if (Object.keys(STATE.notifySelectedRows).length === 0 && document.getElementById('notifyQueueMode').value === 'READY_UNMAILED') {
-    queue.forEach(function(s) {
-      if (getValidEmailsOfStudent(s, chOpts).length > 0) STATE.notifySelectedRows[s.rowIndex] = true;
-    });
-  }
-
-  var selectedValidIds = queue
-    .filter(function(s) { return STATE.notifySelectedRows[s.rowIndex] && getValidEmailsOfStudent(s, chOpts).length > 0; })
-    .map(function(s) { return s.rowIndex; });
-
-  document.getElementById('btnSendCenterLabel').textContent = 'Gửi thông báo (' + selectedValidIds.length + ')';
-  var totalValidInQueue = queue.filter(function(s) { return getValidEmailsOfStudent(s, chOpts).length > 0; }).length;
-  document.getElementById('chkNotifySelectAll').checked = totalValidInQueue > 0 && selectedValidIds.length === totalValidInQueue;
-
-  var tbody = document.getElementById('notifyQueueBody');
-  tbody.innerHTML = '';
-
-  if (queue.length === 0) {
-    tbody.appendChild(el('tr', null, [
-      el('td', { colspan: '5', className: 'py-10 text-center text-slate-400 text-xs', text: 'Không có hồ sơ nào trong nhóm thông báo này.' })
-    ]));
-  } else {
-    queue.forEach(function(s) {
-      var emails = getValidEmailsOfStudent(s, chOpts);
-      var isSelectedPreview = (STATE.previewEmailRowIndex === s.rowIndex);
-      var emailBadgeNodes = buildEmailChannelBadges(s, chOpts);
-      if (s.mailLog) {
-        emailBadgeNodes.push(el('div', { className: 'text-[10px] text-emerald-700 font-semibold mt-0.5', text: s.mailLog }));
-      }
-
-      tbody.appendChild(el('tr', {
-        className: (isSelectedPreview ? 'bg-blue-50/80 ' : '') + 'hover:bg-slate-50 cursor-pointer transition',
-        onClick: function() {
-          STATE.previewEmailRowIndex = s.rowIndex;
-          renderNotificationCenter();
+        if (!packet || packet.ok === false) {
+          throw new Error((packet && packet.error) ? packet.error : 'Lỗi xử lý từ máy chủ Apps Script.');
         }
-      }, [
-        el('td', { className: 'py-2.5 px-3 text-center', onClick: function(ev) { ev.stopPropagation(); } }, [
-          el('input', {
-            type: 'checkbox',
-            checked: Boolean(STATE.notifySelectedRows[s.rowIndex]),
-            className: 'rounded border-slate-300 text-blue-700',
-            onChange: function(ev) {
-              if (ev.target.checked) STATE.notifySelectedRows[s.rowIndex] = true;
-              else delete STATE.notifySelectedRows[s.rowIndex];
-              renderNotificationCenter();
-            }
-          })
-        ]),
-        el('td', { className: 'py-2.5 px-3' }, [
-          el('div', { className: 'font-bold text-slate-900', text: s.hoTen }),
-          el('div', { className: 'text-[11px] text-slate-500', text: s.mssv + ' • Phòng ' + s.phong + ' • ' + s.maThe })
-        ]),
-        el('td', { className: 'py-2.5 px-3 space-y-0.5' }, emailBadgeNodes),
-        el('td', { className: 'py-2.5 px-3' }, [
-          el('span', {
-            className: s.isPaid
-              ? 'px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-bold text-[11px]'
-              : 'px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 font-bold text-[11px]',
-            text: s.isPaid ? 'Đã nộp 30k' : 'Thu khi nhận'
-          })
-        ]),
-        el('td', { className: 'py-2.5 px-3 text-right whitespace-nowrap', onClick: function(ev) { ev.stopPropagation(); } }, [
-          emails.length > 0
-            ? el('button', {
-                type: 'button',
-                className: 'px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 font-bold text-xs transition',
-                text: 'Gửi ngay',
-                onClick: function() { confirmSendSingleMail(s.rowIndex, s.hoTen, chOpts); }
-              })
-            : el('button', {
-                type: 'button',
-                className: 'px-2.5 py-1 rounded-lg border border-slate-300 text-slate-700 font-bold text-xs',
-                text: '+ Email',
-                onClick: function() { openEditStudentModal(s.rowIndex); }
-              })
-        ])
-      ]));
-    });
-  }
-
-  var previewTarget = all.find(function(s) { return s.rowIndex === STATE.previewEmailRowIndex; }) || queue[0] || all[0];
-  renderEmailPreviewIntoBoxes(
-    previewTarget,
-    STATE.mailSettings || DEFAULT_CLIENT_MAIL_SETTINGS,
-    chOpts,
-    document.getElementById('emailPreviewMeta'),
-    document.getElementById('emailPreviewCanvas')
-  );
-}
-
-function makeMultilineTextNodes(rawText, boldFirstLine) {
-  var lines = String(rawText || '').split(/\r?\n/);
-  var out = [];
-  lines.forEach(function(line, idx) {
-    if (idx > 0) out.push(el('br'));
-    if (boldFirstLine && idx > 0) out.push(el('strong', { className: 'text-slate-900', text: line }));
-    else out.push(line);
-  });
-  return out;
-}
-
-function renderEmailPreviewIntoBoxes(s, settingsObj, chOpts, metaBox, canvasBox) {
-  if (!metaBox || !canvasBox) return;
-  metaBox.innerHTML = '';
-  canvasBox.innerHTML = '';
-
-  if (!s) {
-    metaBox.textContent = 'Chưa có dữ liệu sinh viên để xem trước.';
-    return;
-  }
-
-  var cfg = settingsObj || STATE.mailSettings || DEFAULT_CLIENT_MAIL_SETTINGS;
-  var emails = getValidEmailsOfStudent(s, chOpts || cfg);
-  var subj = substituteTemplateText(cfg.subjectTemplate, s, cfg);
-  var bSub = substituteTemplateText(cfg.bannerSubtitle, s, cfg);
-  var bTit = substituteTemplateText(cfg.bannerTitle, s, cfg);
-  var greet = substituteTemplateText(cfg.greetingTemplate, s, cfg);
-  var intro = substituteTemplateText(cfg.bodyIntroTemplate, s, cfg);
-  var pLoc = substituteTemplateText(cfg.pickupLocation, s, cfg);
-  var pHrs = substituteTemplateText(cfg.pickupHours, s, cfg);
-  var pNote = substituteTemplateText(cfg.pickupNote, s, cfg);
-  var closing = substituteTemplateText(cfg.closingTemplate, s, cfg);
-
-  metaBox.appendChild(el('div', null, [
-    el('span', { className: 'text-slate-500 font-semibold', text: 'Người gửi: ' }),
-    el('span', { className: 'font-bold text-slate-800', text: (cfg.senderName || 'Ban Quản lý KTX') + (cfg.replyTo ? ' (Reply-To: ' + cfg.replyTo + ')' : '') })
-  ]));
-  metaBox.appendChild(el('div', null, [
-    el('span', { className: 'text-slate-500 font-semibold', text: 'Gửi tới (' + emails.length + '): ' }),
-    el('span', { className: 'font-bold text-slate-900', text: emails.length > 0 ? emails.join(', ') : 'Chưa có địa chỉ email ở kênh đã bật' })
-  ]));
-  metaBox.appendChild(el('div', null, [
-    el('span', { className: 'text-slate-500 font-semibold', text: 'Tiêu đề: ' }),
-    el('span', { className: 'font-bold text-blue-900', text: subj })
-  ]));
-
-  var detailTable = cfg.showStudentTable !== false ? el('div', { className: 'rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5' }, [
-    el('div', { className: 'flex justify-between' }, [el('span', { className: 'text-slate-500', text: 'Họ và tên:' }), el('strong', { text: s.hoTen })]),
-    el('div', { className: 'flex justify-between' }, [el('span', { className: 'text-slate-500', text: 'Mã sinh viên:' }), el('strong', { text: s.mssv })]),
-    el('div', { className: 'flex justify-between' }, [el('span', { className: 'text-slate-500', text: 'Phòng nội trú:' }), el('strong', { className: 'text-blue-800', text: s.phong })]),
-    el('div', { className: 'flex justify-between' }, [el('span', { className: 'text-slate-500', text: 'Mã thẻ nội trú:' }), el('strong', { className: 'text-amber-700', text: s.maThe })]),
-    s.theXe ? el('div', { className: 'flex justify-between' }, [el('span', { className: 'text-slate-500', text: 'Thẻ xe đăng ký:' }), el('strong', { text: s.theXe })]) : null,
-    el('div', { className: 'flex justify-between pt-1 border-t border-slate-200' }, [
-      el('span', { className: 'text-slate-500', text: 'Lệ phí cấp thẻ:' }),
-      el('strong', {
-        className: s.isPaid ? 'text-emerald-700' : 'text-amber-700',
-        text: s.isPaid ? 'Đã thanh toán 30.000đ' : '30.000đ (Nộp khi nhận thẻ)'
-      })
-    ])
-  ]) : null;
-
-  canvasBox.appendChild(el('div', null, [
-    el('div', { className: 'hero-gradient text-white px-5 py-4' }, [
-      el('div', { className: 'text-[10px] uppercase tracking-wider text-sky-200 font-semibold', text: bSub }),
-      el('div', { className: 'text-sm font-extrabold mt-0.5', text: bTit })
-    ]),
-    el('div', { className: 'p-5 text-xs text-slate-700 space-y-3 leading-relaxed' }, [
-      el('p', { className: 'm-0 font-bold text-slate-900' }, makeMultilineTextNodes(greet, false)),
-      el('p', { className: 'm-0' }, makeMultilineTextNodes(intro, false)),
-      detailTable,
-      el('div', { className: 'rounded-xl bg-blue-50 border-l-4 border-blue-600 p-3 space-y-1 text-[11px] text-slate-700' }, [
-        pLoc ? el('div', null, [el('strong', { text: '📍 Địa điểm: ' }), pLoc]) : null,
-        pHrs ? el('div', null, [el('strong', { text: '🕒 Thời gian: ' }), pHrs]) : null,
-        pNote ? el('div', null, [el('strong', { text: '🪪 Lưu ý: ' }), pNote]) : null
-      ]),
-      cfg.portalUrl ? el('div', { className: 'pt-1' }, [
-        el('span', { className: 'inline-block px-3.5 py-2 rounded-lg bg-blue-700 text-white font-bold text-xs', text: 'Tra cứu Hồ sơ Thẻ Nội Trú' })
-      ]) : null,
-      el('p', { className: 'm-0 pt-2 border-t border-slate-200 text-[11px] text-slate-500' }, makeMultilineTextNodes(closing, true))
-    ])
-  ]));
-}
-
-function sendNotificationsFromCenter() {
-  var chOpts = getNotifyCenterChannelOpts();
-  if (!chOpts.useEmail1 && !chOpts.useEmail2 && !chOpts.useEmail3) {
-    showToast('Vui lòng tích chọn ít nhất 1 kênh gửi đi (Email 1, Email 2 hoặc Email 3).', 'error');
-    return;
-  }
-  var queue = getFilteredNotifyStudents();
-  var ids = queue
-    .filter(function(s) { return STATE.notifySelectedRows[s.rowIndex] && getValidEmailsOfStudent(s, chOpts).length > 0; })
-    .map(function(s) { return s.rowIndex; });
-
-  if (ids.length === 0) {
-    showToast('Vui lòng tích chọn ít nhất 1 sinh viên có địa chỉ email hợp lệ ở kênh đã chọn.', 'error');
-    return;
-  }
-
-  var totalAddresses = 0;
-  queue.forEach(function(s) {
-    if (ids.indexOf(s.rowIndex) !== -1) totalAddresses += getValidEmailsOfStudent(s, chOpts).length;
-  });
-
-  var forceResend = document.getElementById('chkForceResendCenter').checked;
-  askConfirm(
-    'Xác nhận phát hành Thông báo Nhận thẻ',
-    'Gửi email thông báo nhận thẻ tới ' + ids.length + ' sinh viên (' + totalAddresses + ' địa chỉ trên các cột Email đã chọn)?',
-    function() {
-      showLoader(true, 'Đang gửi thông báo nhận thẻ...');
-      callServer('sendSelectedEmails', [STATE.token, ids, forceResend, chOpts], function(res) {
-        showLoader(false);
-        showToast(res.message, 'success');
-        STATE.notifySelectedRows = {};
-        loadStaffDashboard('NOTIFY');
-      });
-    },
-    false
-  );
-}
-
-// =========================================================================
-// TAB 5: CÀI ĐẶT NỘI DUNG EMAIL & QUẢN LÝ BẢNG TÍNH
-// =========================================================================
-function trackTemplateField(elNode) {
-  STATE.lastFocusedTemplateEl = elNode;
-}
-
-function collectDraftMailSettingsFromUI() {
-  return {
-    useEmail1: document.getElementById('setUseEmail1').checked,
-    useEmail2: document.getElementById('setUseEmail2').checked,
-    useEmail3: document.getElementById('setUseEmail3').checked,
-    senderName: document.getElementById('setSenderName').value,
-    replyTo: document.getElementById('setReplyTo').value,
-    portalUrl: document.getElementById('setPortalUrl') ? document.getElementById('setPortalUrl').value : '',
-    subjectTemplate: document.getElementById('setSubjectTemplate').value,
-    bannerSubtitle: document.getElementById('setBannerSubtitle').value,
-    bannerTitle: document.getElementById('setBannerTitle').value,
-    greetingTemplate: document.getElementById('setGreetingTemplate').value,
-    ktxName: document.getElementById('setKtxName').value,
-    bodyIntroTemplate: document.getElementById('setBodyIntroTemplate').value,
-    showStudentTable: document.getElementById('setShowStudentTable').checked,
-    pickupLocation: document.getElementById('setPickupLocation').value,
-    pickupHours: document.getElementById('setPickupHours').value,
-    pickupNote: document.getElementById('setPickupNote').value,
-    closingTemplate: document.getElementById('setClosingTemplate').value
-  };
-}
-
-function populateSettingsFormFromState() {
-  var cfg = STATE.mailSettings || DEFAULT_CLIENT_MAIL_SETTINGS;
-  document.getElementById('setUseEmail1').checked = cfg.useEmail1 !== false;
-  document.getElementById('setUseEmail2').checked = cfg.useEmail2 !== false;
-  document.getElementById('setUseEmail3').checked = cfg.useEmail3 !== false;
-  document.getElementById('setSenderName').value = cfg.senderName || '';
-  document.getElementById('setReplyTo').value = cfg.replyTo || '';
-  if (document.getElementById('setPortalUrl')) document.getElementById('setPortalUrl').value = cfg.portalUrl || '';
-  document.getElementById('setSubjectTemplate').value = cfg.subjectTemplate || '';
-  document.getElementById('setBannerSubtitle').value = cfg.bannerSubtitle || '';
-  document.getElementById('setBannerTitle').value = cfg.bannerTitle || '';
-  document.getElementById('setGreetingTemplate').value = cfg.greetingTemplate || '';
-  document.getElementById('setKtxName').value = cfg.ktxName || '';
-  document.getElementById('setBodyIntroTemplate').value = cfg.bodyIntroTemplate || '';
-  document.getElementById('setShowStudentTable').checked = cfg.showStudentTable !== false;
-  document.getElementById('setPickupLocation').value = cfg.pickupLocation || '';
-  document.getElementById('setPickupHours').value = cfg.pickupHours || '';
-  document.getElementById('setPickupNote').value = cfg.pickupNote || '';
-  document.getElementById('setClosingTemplate').value = cfg.closingTemplate || '';
-}
-
-function insertMergeTag(tag) {
-  var target = STATE.lastFocusedTemplateEl || document.getElementById('setBodyIntroTemplate');
-  if (!target) return;
-  var start = target.selectionStart !== undefined ? target.selectionStart : target.value.length;
-  var end = target.selectionEnd !== undefined ? target.selectionEnd : target.value.length;
-  var val = target.value || '';
-  target.value = val.slice(0, start) + tag + val.slice(end);
-  target.focus();
-  var nextPos = start + tag.length;
-  if (target.setSelectionRange) target.setSelectionRange(nextPos, nextPos);
-  updateSettingsLivePreview();
-}
-
-function updateSettingsLivePreview() {
-  var draft = collectDraftMailSettingsFromUI();
-  var sampleStu = (STATE.dashboard && STATE.dashboard.students && STATE.dashboard.students[1])
-    || (STATE.dashboard && STATE.dashboard.students && STATE.dashboard.students[0])
-    || DEMO_DB.students[1];
-  renderEmailPreviewIntoBoxes(
-    sampleStu,
-    draft,
-    draft,
-    document.getElementById('settingsLivePreviewMeta'),
-    document.getElementById('settingsLivePreviewCanvas')
-  );
-}
-
-function saveMailSettingsFromUI() {
-  var draft = collectDraftMailSettingsFromUI();
-  if (!draft.useEmail1 && !draft.useEmail2 && !draft.useEmail3) {
-    showToast('Phải bật ít nhất 1 kênh nhận (Email 1, Email 2 hoặc Email 3).', 'error');
-    return;
-  }
-  if (!String(draft.subjectTemplate || '').trim()) {
-    showToast('Tiêu đề Email không được để trống.', 'error');
-    return;
-  }
-  showLoader(true, 'Đang lưu cài đặt nội dung Email...');
-  callServer('saveMailSettings', [STATE.token, draft], function(res) {
-    showLoader(false);
-    if (res.mailSettings) STATE.mailSettings = Object.assign({}, DEFAULT_CLIENT_MAIL_SETTINGS, res.mailSettings);
-    syncNotifyChannelCheckboxesFromSettings();
-    updateSettingsLivePreview();
-    renderNotificationCenter();
-    showToast(res.message, 'success');
-  });
-}
-
-function resetMailSettingsFromUI() {
-  askConfirm(
-    'Khôi phục mẫu Email mặc định',
-    'Khôi phục toàn bộ tiêu đề và nội dung Email thông báo nhận thẻ về mẫu chuẩn ban đầu của KTX?',
-    function() {
-      showLoader(true, 'Đang khôi phục mẫu mặc định...');
-      callServer('resetMailSettingsToDefault', [STATE.token], function(res) {
-        showLoader(false);
-        if (res.mailSettings) STATE.mailSettings = Object.assign({}, DEFAULT_CLIENT_MAIL_SETTINGS, res.mailSettings);
-        populateSettingsFormFromState();
-        syncNotifyChannelCheckboxesFromSettings();
-        updateSettingsLivePreview();
-        renderNotificationCenter();
-        showToast(res.message, 'success');
-      });
-    },
-    false
-  );
-}
-
-function sendTestEmailFromSettings() {
-  var addr = document.getElementById('testMailAddressInput').value.trim();
-  if (!addr || addr.indexOf('@') === -1) {
-    showToast('Vui lòng nhập địa chỉ email nhận thử hợp lệ.', 'error');
-    return;
-  }
-  var draft = collectDraftMailSettingsFromUI();
-  showLoader(true, 'Đang gửi email thử nghiệm...');
-  callServer('sendTestTemplateEmail', [STATE.token, addr, draft], function(res) {
-    showLoader(false);
-    showToast(res.message, 'success');
-  });
-}
-
-function triggerRemoveLegacyPrintSheet() {
-  showLoader(true, 'Đang kiểm tra và xóa bỏ sheet in thẻ cũ...');
-  callServer('removeLegacyPrintSheets', [STATE.token], function(res) {
-    showLoader(false);
-    showToast(res.message, 'success');
-  });
-}
-
-// =========================================================================
-// CHI TIẾT & CHỈNH SỬA HỒ SƠ SINH VIÊN, THU PHÍ, CHI PHÍ, ẢNH, ADMIN
-// =========================================================================
-function openEditStudentModal(rowIndex) {
-  if (!STATE.dashboard) return;
-  var s = STATE.dashboard.students.find(function(x) { return x.rowIndex === rowIndex; });
-  if (!s) return;
-
-  STATE.editingStudentRow = rowIndex;
-  document.getElementById('editModalSub').textContent = 'STT #' + s.stt + ' • Mã định danh: ' + (s.mddGoc || '--');
-  document.getElementById('edHoTen').value = s.hoTen || '';
-  document.getElementById('edMssv').value = s.mssv || '';
-  document.getElementById('edNgaySinh').value = s.ngaySinh || '';
-  document.getElementById('edPhong').value = s.phong || '';
-  document.getElementById('edMaThe').value = s.maThe || '';
-  document.getElementById('edNganh').value = s.nganh || '';
-  document.getElementById('edTheXe').value = s.theXe || '';
-  document.getElementById('edEmail1').value = s.email1 || '';
-  document.getElementById('edEmail2').value = s.email2 || '';
-  document.getElementById('edEmail3').value = s.email3 || '';
-
-  var previewWrap = document.getElementById('editModalCardPreview');
-  previewWrap.innerHTML = '';
-  var meta = getStageBadgeMeta(s.progressStage);
-
-  previewWrap.appendChild(el('div', { className: 'p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-4' }, [
-    el('div', { className: 'flex items-center gap-3.5' }, [
-      makeSafeAvatarImg(s, 'object-cover rounded-xl border border-slate-300 bg-white', 'width:54px;height:72px;'),
-      el('div', null, [
-        el('div', { className: 'font-extrabold text-slate-900 text-sm', text: s.hoTen + ' (' + s.maThe + ')' }),
-        el('div', { className: 'text-xs text-slate-500 mt-0.5', text: 'Phòng ' + s.phong + ' • ' + (s.isPaid ? 'Đã nộp lệ phí 30.000đ' : 'Chưa nộp lệ phí 30.000đ') }),
-        el('div', { className: 'mt-1.5' }, [
-          el('span', { className: 'px-2.5 py-0.5 rounded-full border text-[11px] font-bold ' + meta.cls, text: meta.text })
-        ])
-      ])
-    ]),
-    !s.isPaid ? el('button', {
-      type: 'button',
-      className: 'px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition',
-      text: '💵 Thu nhanh 30.000đ',
-      onClick: function() {
-        closeModal('modalEditStudent');
-        toggleFee(s.rowIndex, true);
+        return packet.data;
       }
-    }) : null
-  ]));
 
-  openModal('modalEditStudent');
-}
+      // 3. Chế độ xem trước tương tác (Demo Sandbox khi chưa dán GAS_API_URL)
+      return DemoMockServer.call(fnName, args);
+    }
 
-function saveEditedStudentRecord() {
-  if (!STATE.editingStudentRow) return;
-  var formData = {
-    hoTen: document.getElementById('edHoTen').value,
-    mssv: document.getElementById('edMssv').value,
-    ngaySinh: document.getElementById('edNgaySinh').value,
-    phong: document.getElementById('edPhong').value,
-    maThe: document.getElementById('edMaThe').value,
-    nganh: document.getElementById('edNganh').value,
-    theXe: document.getElementById('edTheXe').value,
-    email1: document.getElementById('edEmail1').value,
-    email2: document.getElementById('edEmail2').value,
-    email3: document.getElementById('edEmail3').value
-  };
-  showLoader(true, 'Đang lưu cập nhật hồ sơ...');
-  callServer('updateStudentRecord', [STATE.token, STATE.editingStudentRow, formData], function(res) {
-    showLoader(false);
-    showToast(res.message, 'success');
-    closeModal('modalEditStudent');
-    loadStaffDashboard(STATE.activeStaffTab);
-  });
-}
+    function showLoading(msg = 'Đang xử lý...') {
+      document.getElementById('loadingText').textContent = msg;
+      document.getElementById('globalLoading').classList.remove('hidden');
+    }
+    function hideLoading() {
+      document.getElementById('globalLoading').classList.add('hidden');
+    }
 
-function openPhotoFromEditModal() {
-  var r = STATE.editingStudentRow;
-  closeModal('modalEditStudent');
-  openPhotoModalByRow(r);
-}
+    function toast(msg, type = 'success') {
+      const el = document.createElement('div');
+      const colors = type === 'error'
+        ? 'bg-red-600 text-white'
+        : (type === 'warn' ? 'bg-amber-500 text-white' : 'bg-emerald-600 text-white');
+      el.className = `${colors} px-4 py-3 rounded-xl shadow-lg text-sm font-medium transition`;
+      el.textContent = msg;
+      document.getElementById('toastContainer').appendChild(el);
+      setTimeout(() => el.remove(), 4600);
+    }
 
-function sendMailFromEditModal() {
-  if (!STATE.dashboard || !STATE.editingStudentRow) return;
-  var s = STATE.dashboard.students.find(function(x) { return x.rowIndex === STATE.editingStudentRow; });
-  closeModal('modalEditStudent');
-  if (s) confirmSendSingleMail(s.rowIndex, s.hoTen);
-}
+    function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
+    function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+    function esc(s) {
+      return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
 
-function toggleFee(rowIndex, setPaid) {
-  showLoader(true, 'Đang cập nhật lệ phí 30.000đ...');
-  callServer('toggleCardFeeStatus', [STATE.token, rowIndex, setPaid], function(res) {
-    showLoader(false);
-    showToast(res.message, 'success');
-    loadStaffDashboard(STATE.activeStaffTab);
-  });
-}
+    function cacheStudentSigLocally(cccd, dataUrl) {
+      if (!cccd || !dataUrl) return;
+      try {
+        localStorage.setItem('ktx_ct01_saved_sig_' + padCccd12Client(cccd), dataUrl);
+      } catch (e) {}
+    }
 
-function submitExpense() {
-  var payload = {
-    category: document.getElementById('expCategory').value,
-    detail: document.getElementById('expDetail').value,
-    qty: document.getElementById('expQty').value,
-    unitPrice: document.getElementById('expUnitPrice').value,
-    note: document.getElementById('expNote').value
-  };
-  showLoader(true, 'Đang lưu khoản chi vận hành...');
-  callServer('addOperatingExpense', [STATE.token, payload], function(res) {
-    showLoader(false);
-    showToast(res.message, 'success');
-    document.getElementById('expDetail').value = '';
-    document.getElementById('expQty').value = '1';
-    document.getElementById('expUnitPrice').value = '';
-    document.getElementById('expNote').value = '';
-    loadStaffDashboard('FINANCE');
-  });
-}
+    function getCachedStudentSigLocally(cccd) {
+      if (!cccd) return '';
+      try {
+        return localStorage.getItem('ktx_ct01_saved_sig_' + padCccd12Client(cccd)) || '';
+      } catch (e) {
+        return '';
+      }
+    }
 
-function renderExpensesTable() {
-  if (!STATE.dashboard) return;
-  var isAdmin = STATE.user && STATE.user.role === 'ADMIN';
-  var list = STATE.dashboard.expenses || [];
-  var tbody = document.getElementById('expenseTableBody');
-  tbody.innerHTML = '';
+    function clearCachedStudentSigLocally(cccd) {
+      if (!cccd) return;
+      try {
+        localStorage.removeItem('ktx_ct01_saved_sig_' + padCccd12Client(cccd));
+      } catch (e) {}
+    }
 
-  if (list.length === 0) {
-    tbody.appendChild(el('tr', null, [
-      el('td', { colspan: '10', className: 'py-6 text-center text-slate-400 text-xs', text: 'Chưa có khoản chi phí vận hành nào.' })
-    ]));
-    return;
-  }
+    /**
+     * Định dạng ngày tháng năm chuẩn Phụ lục I Nghị định 30/2020/NĐ-CP:
+     * - Ngày < 10 ghi thêm số 0 (01..09)
+     * - Tháng 1, 2 ghi thêm số 0 (01, 02); các tháng 3..12 không thêm số 0
+     */
+    function formatNgayThangNamND30(diaDanh, dateObjOrStr) {
+      let d = new Date();
+      if (typeof dateObjOrStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateObjOrStr)) {
+        const parts = dateObjOrStr.split('-');
+        d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+      } else if (dateObjOrStr instanceof Date) {
+        d = dateObjOrStr;
+      }
+      const day = d.getDate();
+      const month = d.getMonth() + 1;
+      const year = d.getFullYear();
+      const dayStr = day < 10 ? ('0' + day) : String(day);
+      const monthStr = (month === 1 || month === 2) ? ('0' + month) : String(month);
+      return `${diaDanh || 'Tây Ninh'}, ngày ${dayStr} tháng ${monthStr} năm ${year}`;
+    }
 
-  list.forEach(function(e) {
-    tbody.appendChild(el('tr', { className: 'hover:bg-slate-50' }, [
-      el('td', { className: 'py-2.5 px-3 font-bold text-slate-800', text: e.code }),
-      el('td', { className: 'py-2.5 px-3 text-slate-600', text: e.date }),
-      el('td', { className: 'py-2.5 px-3' }, [el('span', { className: 'px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 font-bold text-xs', text: e.category })]),
-      el('td', { className: 'py-2.5 px-3 text-slate-700', text: e.detail }),
-      el('td', { className: 'py-2.5 px-3 font-semibold', text: e.qty }),
-      el('td', { className: 'py-2.5 px-3 text-slate-600', text: formatVND(e.unitPrice) }),
-      el('td', { className: 'py-2.5 px-3 font-extrabold text-rose-600', text: formatVND(e.amount) }),
-      el('td', { className: 'py-2.5 px-3 text-xs text-slate-500', text: e.recorder }),
-      el('td', { className: 'py-2.5 px-3 text-xs text-slate-500', text: e.note }),
-      el('td', { className: 'py-2.5 px-3 text-right' }, [
-        isAdmin
-          ? el('button', { type: 'button', className: 'px-2 py-1 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs', text: '🗑️', onClick: function() { confirmRemoveExpense(e.rowIndex); } })
-          : el('span', { className: 'text-slate-300', text: '--' })
-      ])
-    ]));
-  });
-}
+    // =========================================================================
+    // KHỞI ĐỘNG HỆ THỐNG & BẮT LINK TỪ EMAIL (ĐĂNG NHẬP KÝ / KÝ TRỰC TIẾP MÃ HÓA)
+    // =========================================================================
+    function getInitialUrlParams() {
+      if (window.__INITIAL_PARAMS__ && (window.__INITIAL_PARAMS__.mode || window.__INITIAL_PARAMS__.signToken)) {
+        return window.__INITIAL_PARAMS__;
+      }
+      const sp = new URLSearchParams(window.location.search || '');
+      return {
+        mode: sp.get('mode') || '',
+        signToken: sp.get('signToken') || '',
+        regId: sp.get('regId') || '',
+        u: sp.get('u') || '',
+        email: sp.get('email') || '',
+        auth: sp.get('auth') || ''
+      };
+    }
 
-function confirmRemoveExpense(rowIndex) {
-  askConfirm('Xóa khoản chi phí', 'Bạn có chắc chắn muốn xóa khoản chi phí vận hành này khỏi sổ nhật ký?', function() {
-    showLoader(true, 'Đang xóa khoản chi...');
-    callServer('deleteOperatingExpense', [STATE.token, rowIndex], function(res) {
-      showLoader(false);
-      showToast(res.message, 'success');
-      loadStaffDashboard('FINANCE');
-    });
-  }, true);
-}
+    window.addEventListener('DOMContentLoaded', async () => {
+      initSignaturePad('drawCanvas', 'drawColor', 'drawWidth', (url) => setSignaturePreview(url));
+      window.addEventListener('paste', handleSignModalClipboardPaste);
+      initSignaturePad('dsDrawCanvas', 'dsDrawColor', 'dsDrawWidth', (url) => setDirectSigPreview(url));
+      initSignaturePad('headDrawCanvas', 'headDrawColor', null, (url) => {
+        STATE.pendingHeadSigBase64 = url;
+        STATE.clearHeadSigFlag = false;
+        renderHeadSigPreview(url);
+      });
 
-function changeProgress(rowIndex, newStatus) {
-  showLoader(true, 'Đang lưu tiến độ thẻ...');
-  callServer('updateCardProgress', [STATE.token, rowIndex, newStatus], function(res) {
-    showLoader(false);
-    showToast(res.message, 'success');
-    loadStaffDashboard(STATE.activeStaffTab);
-  });
-}
+      document.getElementById('exportSignDate').value = new Date().toISOString().slice(0, 10);
+      if (!IS_GAS_ENV && !getActiveGasApiEndpoint()) {
+        document.getElementById('demoQuickAccess').classList.remove('hidden');
+      }
 
-function confirmDeleteRow(rowIndex, hoTen) {
-  askConfirm('Xóa hồ sơ sinh viên', 'Xác nhận xóa vĩnh viễn hồ sơ của "' + hoTen + '" khỏi danh sách cấp thẻ?', function() {
-    showLoader(true, 'Đang xóa hồ sơ...');
-    callServer('deleteStudentRecord', [STATE.token, rowIndex], function(res) {
-      showLoader(false);
-      showToast(res.message, 'success');
-      loadStaffDashboard(STATE.activeStaffTab);
-    });
-  }, true);
-}
+      const initParams = getInitialUrlParams();
 
-function confirmSendSingleMail(rowIndex, hoTen, customChOpts) {
-  var opts = customChOpts || STATE.mailSettings || DEFAULT_CLIENT_MAIL_SETTINGS;
-  askConfirm('Gửi email thông báo nhận thẻ', 'Gửi email thông báo nhận thẻ tới các địa chỉ Email 1, 2, 3 của sinh viên "' + hoTen + '"?', function() {
-    showLoader(true, 'Đang gửi email thông báo...');
-    callServer('sendReminderEmail', [STATE.token, rowIndex, true, opts], function(res) {
-      showLoader(false);
-      showToast(res.message, res.success ? 'success' : 'error');
-      loadStaffDashboard(STATE.activeStaffTab);
-    });
-  }, false);
-}
-
-function openPhotoModalByRow(rowIndex) {
-  var sourceList = (STATE.user && STATE.user.role === 'STUDENT')
-    ? STATE.studentRecords
-    : (STATE.dashboard ? STATE.dashboard.students : []);
-  var rec = sourceList.find(function(x) { return x.rowIndex === rowIndex; });
-  if (!rec) return;
-
-  STATE.editingPhotoRow = rowIndex;
-  document.getElementById('photoStudentTitle').textContent = rec.hoTen + ' • MSSV: ' + rec.mssv + ' (STT #' + rec.stt + ')';
-  var fallback = makeAvatarSvgDataUri(rec.hoTen, '#0f3d75');
-  var previewEl = document.getElementById('photoPreviewImg');
-  previewEl.onerror = function() { previewEl.src = fallback; };
-  previewEl.src = rec.thumbUrl || fallback;
-  document.getElementById('modalPhotoLinkInput').value = rec.linkAnh || '';
-  document.getElementById('modalPhotoFile').value = '';
-  document.getElementById('directLinkSection').classList.toggle('hidden', STATE.user.role === 'STUDENT');
-  openModal('modalPhoto');
-}
-
-function readFileAsBase64(file) {
-  return new Promise(function(resolve, reject) {
-    var reader = new FileReader();
-    reader.onload = function() { resolve(reader.result); };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-}
-
-function saveUploadedPhoto() {
-  var fileInput = document.getElementById('modalPhotoFile');
-  if (!fileInput.files || fileInput.files.length === 0) {
-    showToast('Vui lòng chọn tệp hình ảnh 3×4 trước khi tải lên.', 'error');
-    return;
-  }
-  showLoader(true, 'Đang tải ảnh lên Google Drive...');
-  readFileAsBase64(fileInput.files[0]).then(function(base64Data) {
-    callServer('uploadAndAttachPhoto', [STATE.token, STATE.editingPhotoRow, base64Data], function(res) {
-      showLoader(false);
-      showToast(res.message, 'success');
-      closeModal('modalPhoto');
-      refreshCurrentPortal();
-    });
-  });
-}
-
-function saveDirectPhotoLink() {
-  var link = document.getElementById('modalPhotoLinkInput').value;
-  showLoader(true, 'Đang lưu đường dẫn ảnh...');
-  callServer('updatePhotoLinkDirect', [STATE.token, STATE.editingPhotoRow, link], function(res) {
-    showLoader(false);
-    showToast(res.message, 'success');
-    closeModal('modalPhoto');
-    loadStaffDashboard(STATE.activeStaffTab);
-  });
-}
-
-function submitNewCard(isFromModal) {
-  var p = isFromModal ? 'm' : 'req';
-  var formData = {
-    hoTen: document.getElementById(p + 'HoTen').value,
-    mssv: document.getElementById(p + 'Mssv').value,
-    ngaySinh: document.getElementById(p + 'NgaySinh').value,
-    phong: document.getElementById(p + 'Phong').value,
-    nganh: document.getElementById(p + 'Nganh').value,
-    theXe: isFromModal ? document.getElementById('mTheXe').value : '',
-    email1: document.getElementById(p + 'Email1').value,
-    email2: document.getElementById(p + 'Email2') ? document.getElementById(p + 'Email2').value : '',
-    email3: document.getElementById(p + 'Email3').value,
-    lyDo: document.getElementById(p + 'LyDo').value
-  };
-  var fileEl = document.getElementById(p + 'PhotoFile');
-  showLoader(true, 'Đang kiểm tra kho thẻ tồn & lưu hồ sơ...');
-
-  var dispatch = function() {
-    callServer('submitNewCardRequest', [STATE.token, formData], function(res) {
-      showLoader(false);
-      if (!res.success) {
-        showToast(res.message, 'error');
+      // 1. Nếu sinh viên bấm Ô 2 trong Email: KÝ TRỰC TIẾP MÃ HÓA KHÔNG CẦN ĐĂNG NHẬP
+      if (initParams.signToken) {
+        await openDirectSignPortalByToken(initParams.signToken);
         return;
       }
-      showToast(res.message, res.isHoldDetected ? 'warning' : 'success');
-      ['HoTen', 'Mssv', 'NgaySinh', 'Phong', 'Nganh', 'Email1', 'Email2', 'Email3'].forEach(function(field) {
-        var input = document.getElementById(p + field);
-        if (input) input.value = '';
-      });
-      renderHoldAlertBanner(p + 'HoldAlertBox', null);
-      if (isFromModal && document.getElementById('mTheXe')) document.getElementById('mTheXe').value = '';
-      if (fileEl) fileEl.value = '';
 
-      if (isFromModal) {
-        closeModal('modalAddCard');
-        if (STATE.user && STATE.user.role !== 'STUDENT') loadStaffDashboard('LIST');
-        else refreshCurrentPortal();
+      // 2. Nếu sinh viên bấm Ô 1 trong Email: ĐĂNG NHẬP ĐỂ KÝ (hỗ trợ cả CCCD lẫn Gmail OTP 6 số)
+      if (initParams.u) {
+        document.getElementById('loginUsername').value = initParams.u;
+      }
+      if (initParams.email) {
+        document.getElementById('otpEmailInput').value = initParams.email;
+      }
+      if (initParams.u && !initParams.email && initParams.auth !== 'otp') {
+        switchLoginAuthMode('PASSWORD');
       } else {
-        switchAuthTab('STUDENT');
+        switchLoginAuthMode('GMAIL_OTP');
+      }
+      if (initParams.regId) {
+        STATE.pendingLoginRegId = initParams.regId;
+        document.getElementById('loginEmailRedirectHint').classList.remove('hidden');
+      }
+
+      // 3. Khôi phục phiên đăng nhập nếu đã có
+      if (STATE.token) {
+        try {
+          showLoading('Đang khôi phục phiên đăng nhập...');
+          const res = await runGAS('apiGetSession', STATE.token);
+          if (res && res.ok) {
+            STATE.user = res.user;
+            STATE.config = res.config || {};
+            STATE.pendingBootstrap = res.bootstrap || null;
+            enterApp();
+          } else {
+            safeRemoveStorage('ktx_ct01_token');
+            STATE.token = '';
+          }
+        } catch (e) {
+          safeRemoveStorage('ktx_ct01_token');
+        } finally {
+          hideLoading();
+        }
       }
     });
-  };
 
-  if (fileEl && fileEl.files && fileEl.files.length > 0) {
-    readFileAsBase64(fileEl.files[0]).then(function(b64) {
-      formData.base64Data = b64;
-      dispatch();
-    });
-  } else {
-    dispatch();
-  }
-}
+    // =========================================================================
+    // CỔNG KÝ ĐIỆN TỬ TRỰC TIẾP QUA LINK MÃ HÓA (KHÔNG CẦN ĐĂNG NHẬP)
+    // =========================================================================
+    async function openDirectSignPortalByToken(signToken) {
+      try {
+        showLoading('Đang xác thực liên kết ký điện tử mã hóa...');
+        const res = await runGAS('apiGetDirectSignContext', signToken);
+        STATE.directSignToken = signToken;
+        STATE.directReg = res.registration;
+        STATE.directSavedSig = res.savedSignature || null;
+        STATE.config = res.config || {};
 
-function loadAuthUsers() {
-  callServer('getAuthUsersList', [STATE.token], function(list) {
-    var tbody = document.getElementById('authUsersBody');
-    tbody.innerHTML = '';
-    (list || []).forEach(function(u) {
-      tbody.appendChild(el('tr', { className: 'hover:bg-slate-50' }, [
-        el('td', { className: 'py-2.5 px-3 font-bold text-slate-900', text: u.username }),
-        el('td', { className: 'py-2.5 px-3 font-mono text-xs text-slate-500', text: u.password }),
-        el('td', { className: 'py-2.5 px-3 text-slate-700', text: u.fullName }),
-        el('td', { className: 'py-2.5 px-3' }, [
-          el('span', {
-            className: u.role === 'ADMIN'
-              ? 'px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-800 font-bold text-xs'
-              : 'px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 font-bold text-xs',
-            text: u.role
-          })
-        ]),
-        el('td', { className: 'py-2.5 px-3 text-xs font-semibold text-emerald-700', text: u.status }),
-        el('td', { className: 'py-2.5 px-3 text-right' }, [
-          u.rowIndex > 2
-            ? el('button', { type: 'button', className: 'px-2.5 py-1 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-bold', text: 'Thu hồi', onClick: function() { confirmRemoveAuthUser(u.rowIndex); } })
-            : el('span', { className: 'text-xs text-slate-400', text: 'Mặc định' })
-        ])
-      ]));
-    });
-  });
-}
+        document.getElementById('loginView').classList.add('hidden');
+        document.getElementById('appView').classList.add('hidden');
+        document.getElementById('directSignView').classList.remove('hidden');
 
-function saveNewAuthUser() {
-  var obj = {
-    username: document.getElementById('newAuthUser').value,
-    password: document.getElementById('newAuthPass').value,
-    fullName: document.getElementById('newAuthName').value,
-    role: document.getElementById('newAuthRole').value,
-    status: 'ACTIVE'
-  };
-  showLoader(true, 'Đang lưu tài khoản cán bộ...');
-  callServer('addOrUpdateAuthUser', [STATE.token, obj], function() {
-    showLoader(false);
-    showToast('Đã cập nhật danh sách phân quyền!', 'success');
-    document.getElementById('newAuthUser').value = '';
-    document.getElementById('newAuthPass').value = '';
-    document.getElementById('newAuthName').value = '';
-    loadAuthUsers();
-  });
-}
-
-function confirmRemoveAuthUser(rowIndex) {
-  askConfirm('Thu hồi tài khoản cán bộ', 'Bạn có chắc chắn muốn xóa quyền truy cập của tài khoản này?', function() {
-    showLoader(true, 'Đang xóa tài khoản...');
-    callServer('deleteAuthUser', [STATE.token, rowIndex], function() {
-      showLoader(false);
-      showToast('Đã xóa tài khoản cán bộ.', 'success');
-      loadAuthUsers();
-    });
-  }, true);
-}
-
-// =========================================================================
-// KHỞI ĐỘNG ỨNG DỤNG
-// =========================================================================
-window.addEventListener('DOMContentLoaded', function() {
-  refreshIcons();
-  var isDemoPreview = !IS_GAS_ENV && !getActiveGasApiUrl();
-  if (isDemoPreview) {
-    document.getElementById('previewDemoBar').classList.remove('hidden');
-    document.getElementById('demoStaffHint').classList.remove('hidden');
-    if (!STATE.token || !STATE.user) {
-      switchDemoRole('ADMIN', 'LIST');
-      return;
+        renderDirectSignView(res.canSign);
+      } catch (err) {
+        toast(err.message, 'error');
+        document.getElementById('directSignView').classList.add('hidden');
+        document.getElementById('loginView').classList.remove('hidden');
+      } finally {
+        hideLoading();
+      }
     }
-  }
-  if (STATE.token && STATE.user) {
-    initWorkspace();
-  }
-});
+
+    function renderDirectSignView(canSign) {
+      const r = STATE.directReg;
+      const c = STATE.config;
+      document.getElementById('directUnitName').textContent = c.TEN_DON_VI || 'Ban Quản lý Ký túc xá';
+      document.getElementById('dsBatchName').textContent = r.BatchName;
+      document.getElementById('dsMetaLine').textContent = `Mã hồ sơ: ${r.RegId} • Phòng: ${r.Room || '-'}`;
+
+      const meta = STATUS_META[r.Status] || { label: r.Status, cls: 'bg-slate-100' };
+      const badge = document.getElementById('dsStatusBadge');
+      badge.className = `px-3 py-1 rounded-full text-xs font-semibold ${meta.cls}`;
+      badge.textContent = meta.label;
+
+      const noteBox = document.getElementById('dsStaffNoteAlert');
+      if (r.StaffNote) {
+        noteBox.innerHTML = `<b>Yêu cầu bổ sung từ Ban Quản lý:</b> ${esc(r.StaffNote)}`;
+        noteBox.classList.remove('hidden');
+      } else {
+        noteBox.classList.add('hidden');
+      }
+
+      document.getElementById('dsFullName').textContent = r.FullName;
+      document.getElementById('dsDobGender').textContent = `${r.Dob} • ${r.Gender}`;
+      document.getElementById('dsCccd').textContent = r.Cccd;
+      document.getElementById('dsRoomText').textContent = r.Room || '-';
+
+      const allowEdit = String(c.ALLOW_STUDENT_EDIT_CONTACT || 'TRUE').toUpperCase() === 'TRUE';
+      const phInput = document.getElementById('dsPhoneInput');
+      const emInput = document.getElementById('dsEmailInput');
+      phInput.value = r.Phone || '';
+      emInput.value = r.Email || '';
+      phInput.disabled = !allowEdit || !canSign;
+      emInput.disabled = !allowEdit || !canSign;
+
+      document.getElementById('dsPreviewStuFullName').textContent = r.FullName;
+      clearDirectCanvas();
+      document.getElementById('dsChkConfirm').checked = false;
+      document.getElementById('dsChkSaveSigFuture').checked = true;
+
+      // Kiểm tra chữ ký đã lưu trên hệ thống (SavedSignatures) hoặc trên trình duyệt máy này
+      const cloudSavedUrl = (STATE.directSavedSig && STATE.directSavedSig.hasSaved && STATE.directSavedSig.dataUrl)
+        ? STATE.directSavedSig.dataUrl
+        : '';
+      const localSavedUrl = getCachedStudentSigLocally(r.Cccd);
+      const effectiveSavedUrl = cloudSavedUrl || localSavedUrl;
+      const savedBanner = document.getElementById('dsSavedSigBanner');
+
+      if (canSign && effectiveSavedUrl) {
+        document.getElementById('dsSavedSigThumb').src = effectiveSavedUrl;
+        const savedAtTxt = (STATE.directSavedSig && STATE.directSavedSig.updatedAt)
+          ? `Lưu gần nhất lúc ${STATE.directSavedSig.updatedAt} — Đã nạp sẵn vào khung xem trước bên dưới (hoặc bấm Xóa ký lại để đổi chữ ký mới).`
+          : 'Đã nạp sẵn chữ ký lưu trên thiết bị của bạn (hoặc bấm Xóa ký lại nếu muốn ký mới).';
+        document.getElementById('dsSavedSigMeta').textContent = savedAtTxt;
+        savedBanner.classList.remove('hidden');
+      } else {
+        savedBanner.classList.add('hidden');
+      }
+
+      if (r.SignatureDataUrl) {
+        setDirectSigPreview(r.SignatureDataUrl);
+      } else if (canSign && effectiveSavedUrl) {
+        setDirectSigPreview(effectiveSavedUrl);
+      }
+
+      document.getElementById('dsSignInteractiveWrap').classList.toggle('hidden', !canSign);
+      const lockBox = document.getElementById('dsLockedNotice');
+      if (!canSign) {
+        STATE.showDirectSubmittedSig = false;
+        const hasSig = Boolean(r.SignatureDataUrl);
+        lockBox.innerHTML = `
+          <div class="space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="font-bold text-emerald-900 text-sm sm:text-base">
+                ✓ Hồ sơ đã được ký điện tử và gửi thành công (${esc(meta.label)})
+              </div>
+              ${r.SubmittedAt ? `<span class="text-xs text-emerald-700 font-medium">Gửi lúc: ${esc(r.SubmittedAt)}</span>` : ''}
+            </div>
+            <p class="text-xs text-emerald-800 leading-relaxed">
+              Khung ký tên và nút gửi hồ sơ đã được ẩn khóa để tránh ký lặp lại. Hệ thống đã gửi email xác nhận vào hộp thư <b>${esc(r.Email || 'của bạn')}</b> và sẽ tiếp tục báo mail khi hồ sơ được <b>Kiểm tra xong</b> hoặc <b>Đăng ký xong</b>.
+            </p>
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+              ${hasSig ? `
+                <button type="button" onclick="toggleDirectSubmittedSig()" id="btnToggleSubmittedSig"
+                  class="px-3.5 py-2 bg-white hover:bg-emerald-100 text-emerald-900 border border-emerald-300 rounded-lg text-xs font-semibold transition">
+                  Hiện chữ ký điện tử đã gửi
+                </button>
+              ` : ''}
+              <button type="button" onclick="openDirectCT01Preview()"
+                class="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-semibold transition">
+                Xem Tờ khai CT01 đã ký
+              </button>
+            </div>
+            ${hasSig ? `
+              <div id="dsSubmittedSigCollapse" class="hidden pt-2">
+                <div class="inline-flex flex-col items-center bg-white border border-emerald-200 rounded-xl p-3 shadow-sm">
+                  <span class="text-[11px] text-slate-500 mb-1">Chữ ký điện tử đã gửi của ${esc(r.FullName)}:</span>
+                  <img src="${r.SignatureDataUrl}" class="h-16 max-w-[200px] object-contain checkerboard rounded border p-1" alt="Chữ ký đã gửi" />
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        `;
+        lockBox.classList.remove('hidden');
+      } else {
+        lockBox.classList.add('hidden');
+      }
+    }
+
+    function switchDirectSigTab(tab) {
+      document.getElementById('dsTabDraw').className = tab === 'DRAW'
+        ? 'flex-1 py-2 rounded-lg text-sm font-semibold bg-emerald-700 text-white'
+        : 'flex-1 py-2 rounded-lg text-sm font-semibold bg-slate-100 text-slate-700';
+      document.getElementById('dsTabUpload').className = tab === 'UPLOAD'
+        ? 'flex-1 py-2 rounded-lg text-sm font-semibold bg-emerald-700 text-white'
+        : 'flex-1 py-2 rounded-lg text-sm font-semibold bg-slate-100 text-slate-700';
+      document.getElementById('dsPanelDraw').classList.toggle('hidden', tab !== 'DRAW');
+      document.getElementById('dsPanelUpload').classList.toggle('hidden', tab !== 'UPLOAD');
+    }
+
+    function clearDirectCanvas() {
+      const c = document.getElementById('dsDrawCanvas');
+      c.getContext('2d').clearRect(0, 0, c.width, c.height);
+      setDirectSigPreview('');
+    }
+
+    function handleDirectSigUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onload = () => {
+          STATE.directUploadedImg = img;
+          reprocessDirectUploadedSig();
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function reprocessDirectUploadedSig() {
+      const threshold = parseInt(document.getElementById('dsBgThreshold').value, 10);
+      document.getElementById('dsThresholdVal').textContent = threshold;
+      if (!STATE.directUploadedImg) return;
+      const inkMode = document.getElementById('dsInkMode').value;
+      setDirectSigPreview(processSignatureImage(STATE.directUploadedImg, threshold, inkMode));
+    }
+
+    function setDirectSigPreview(dataUrl) {
+      STATE.directSigDataUrl = dataUrl || '';
+      const rawImg = document.getElementById('dsPreviewRawSig');
+      const rawHint = document.getElementById('dsPreviewRawEmpty');
+      const img = document.getElementById('dsPreviewStuSig');
+      const hint = document.getElementById('dsPreviewStuEmpty');
+      if (dataUrl) {
+        rawImg.src = dataUrl; rawImg.classList.remove('hidden'); rawHint.classList.add('hidden');
+        img.src = dataUrl; img.classList.remove('hidden'); hint.classList.add('hidden');
+      } else {
+        rawImg.classList.add('hidden'); rawHint.classList.remove('hidden');
+        img.classList.add('hidden'); hint.classList.remove('hidden');
+      }
+    }
+
+    async function submitDirectSignForm() {
+      flushSignaturePadNow('dsDrawCanvas');
+      if (!STATE.directReg) return;
+      if (!STATE.directSigDataUrl) {
+        toast('Vui lòng ký tên trực tiếp vào khung trên màn hình trước khi gửi.', 'warn');
+        return;
+      }
+      if (!document.getElementById('dsChkConfirm').checked) {
+        toast('Vui lòng tích chọn xác nhận thông tin kê khai là chính xác.', 'warn');
+        return;
+      }
+      try {
+        showLoading('Đang mã hóa lưu chữ ký điện tử & gửi tờ khai CT01...');
+        const phone = document.getElementById('dsPhoneInput').value.trim();
+        const email = document.getElementById('dsEmailInput').value.trim();
+        const saveForFuture = document.getElementById('dsChkSaveSigFuture').checked;
+        const res = await runGAS('apiSubmitDirectSignature', {
+          signToken: STATE.directSignToken,
+          signatureBase64: STATE.directSigDataUrl,
+          phone,
+          email,
+          saveForFuture
+        });
+        if (saveForFuture) {
+          cacheStudentSigLocally(STATE.directReg.Cccd, STATE.directSigDataUrl);
+          STATE.directSavedSig = { hasSaved: true, dataUrl: STATE.directSigDataUrl, updatedAt: 'Vừa lưu' };
+        }
+        toast(res.message);
+        STATE.directReg.Status = 'DA_GUI';
+        STATE.directReg.SignatureDataUrl = STATE.directSigDataUrl;
+        STATE.directReg.Phone = phone;
+        STATE.directReg.Email = email;
+        STATE.directReg.SubmittedAt = res.submittedAt || new Date().toLocaleString('vi-VN');
+        // Ẩn ngay khung ký & nút "Ký điện tử & Gửi hồ sơ ngay" sau khi gửi thành công để tránh ký lại!
+        renderDirectSignView(false);
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    function applySavedSigToDirectSign() {
+      if (!STATE.directReg) return;
+      const url = (STATE.directSavedSig && STATE.directSavedSig.dataUrl) || getCachedStudentSigLocally(STATE.directReg.Cccd);
+      if (!url) {
+        toast('Chưa tìm thấy chữ ký lưu sẵn.', 'warn');
+        return;
+      }
+      setDirectSigPreview(url);
+      toast('Đã nạp lại chữ ký lưu sẵn vào tờ khai Mẫu CT01!');
+    }
+
+    function toggleDirectSubmittedSig() {
+      const box = document.getElementById('dsSubmittedSigCollapse');
+      const btn = document.getElementById('btnToggleSubmittedSig');
+      if (!box || !btn) return;
+      STATE.showDirectSubmittedSig = !STATE.showDirectSubmittedSig;
+      box.classList.toggle('hidden', !STATE.showDirectSubmittedSig);
+      btn.textContent = STATE.showDirectSubmittedSig
+        ? 'Ẩn chữ ký điện tử đã gửi'
+        : 'Hiện chữ ký điện tử đã gửi';
+    }
+
+    function openDirectCT01Preview() {
+      if (!STATE.directReg) return;
+      const tempReg = Object.assign({}, STATE.directReg, {
+        Phone: document.getElementById('dsPhoneInput').value.trim() || STATE.directReg.Phone,
+        Email: document.getElementById('dsEmailInput').value.trim() || STATE.directReg.Email,
+        SignatureDataUrl: STATE.directSigDataUrl || STATE.directReg.SignatureDataUrl
+      });
+      renderCT01ModalWithData(tempReg, tempReg.SignatureDataUrl, true);
+    }
+
+    function exitDirectSignToLogin() {
+      document.getElementById('directSignView').classList.add('hidden');
+      document.getElementById('loginView').classList.remove('hidden');
+    }
+
+    // =========================================================================
+    // ĐĂNG NHẬP & ĐIỀU HƯỚNG CHÍNH
+    // =========================================================================
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errBox = document.getElementById('loginError');
+      errBox.classList.add('hidden');
+      const u = document.getElementById('loginUsername').value.trim();
+      const p = document.getElementById('loginPassword').value;
+      try {
+        showLoading('Đang xác thực...');
+        const res = await runGAS('apiLogin', u, p);
+        if (!res.ok) {
+          errBox.textContent = res.message;
+          errBox.classList.remove('hidden');
+          return;
+        }
+        STATE.token = res.token;
+        STATE.user = res.user;
+        STATE.config = res.config || {};
+        STATE.pendingBootstrap = res.bootstrap || null;
+        safeSetStorage('ktx_ct01_token', res.token);
+        enterApp();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      } finally {
+        hideLoading();
+      }
+    });
+
+    // =========================================================================
+    // SINH VIÊN ĐĂNG NHẬP BẰNG GMAIL & XÁC THỰC MÃ OTP 6 CHỮ SỐ
+    // =========================================================================
+    function switchLoginAuthMode(mode) {
+      const isOtp = mode === 'GMAIL_OTP';
+      STATE.loginAuthMode = isOtp ? 'GMAIL_OTP' : 'PASSWORD';
+
+      document.getElementById('loginForm').classList.toggle('hidden', isOtp);
+      document.getElementById('loginOtpPanel').classList.toggle('hidden', !isOtp);
+
+      document.getElementById('tabLoginPasswordBtn').className = !isOtp
+        ? 'py-2 px-2.5 rounded-lg font-semibold bg-white text-blue-900 shadow-sm transition'
+        : 'py-2 px-2.5 rounded-lg font-semibold text-slate-600 hover:text-slate-900 transition';
+      document.getElementById('tabLoginOtpBtn').className = isOtp
+        ? 'py-2 px-2.5 rounded-lg font-semibold bg-white text-emerald-800 shadow-sm transition'
+        : 'py-2 px-2.5 rounded-lg font-semibold text-slate-600 hover:text-slate-900 transition';
+
+      if (isOtp) {
+        const stepVerifyOpen = !document.getElementById('otpStepVerifyWrap').classList.contains('hidden');
+        setTimeout(() => {
+          const focusTarget = stepVerifyOpen ? document.getElementById('otpDigit0') : document.getElementById('otpEmailInput');
+          if (focusTarget) focusTarget.focus();
+        }, 40);
+      }
+    }
+
+    function stopOtpResendTimer() {
+      if (STATE.otpResendTimerId) {
+        clearInterval(STATE.otpResendTimerId);
+        STATE.otpResendTimerId = null;
+      }
+    }
+
+    function startOtpResendCountdown(seconds = 30) {
+      stopOtpResendTimer();
+      STATE.otpCooldownLeft = seconds;
+      const btn = document.getElementById('btnResendOtp');
+      const renderBtn = () => {
+        if (!btn) return;
+        if (STATE.otpCooldownLeft > 0) {
+          btn.disabled = true;
+          btn.textContent = `Gửi lại mã OTP (${STATE.otpCooldownLeft}s)`;
+        } else {
+          btn.disabled = false;
+          btn.textContent = 'Gửi lại mã OTP';
+        }
+      };
+      renderBtn();
+      STATE.otpResendTimerId = setInterval(() => {
+        STATE.otpCooldownLeft = Math.max(0, STATE.otpCooldownLeft - 1);
+        renderBtn();
+        if (STATE.otpCooldownLeft <= 0) {
+          stopOtpResendTimer();
+        }
+      }, 1000);
+    }
+
+    function clearOtpDigitBoxes() {
+      for (let i = 0; i < 6; i++) {
+        const box = document.getElementById('otpDigit' + i);
+        if (box) {
+          box.value = '';
+          box.classList.remove('filled');
+        }
+      }
+    }
+
+    function collectOtpCodeFromBoxes() {
+      let code = '';
+      for (let i = 0; i < 6; i++) {
+        const box = document.getElementById('otpDigit' + i);
+        code += box ? String(box.value || '').replace(/\D/g, '') : '';
+      }
+      return code;
+    }
+
+    function handleOtpDigitInput(idx, ev) {
+      const box = ev.target;
+      const clean = String(box.value || '').replace(/\D/g, '');
+      if (clean.length > 1) {
+        // Trường hợp trình duyệt tự động điền cả cụm 6 chữ số vào ô đầu tiên
+        fillOtpBoxesFromString(clean);
+        return;
+      }
+      box.value = clean;
+      box.classList.toggle('filled', clean.length === 1);
+      document.getElementById('otpVerifyError').classList.add('hidden');
+
+      if (clean && idx < 5) {
+        const nextBox = document.getElementById('otpDigit' + (idx + 1));
+        if (nextBox) nextBox.focus();
+      }
+    }
+
+    function handleOtpDigitKeydown(idx, ev) {
+      const box = ev.target;
+      if (ev.key === 'Backspace' && !box.value && idx > 0) {
+        const prevBox = document.getElementById('otpDigit' + (idx - 1));
+        if (prevBox) {
+          prevBox.value = '';
+          prevBox.classList.remove('filled');
+          prevBox.focus();
+        }
+      } else if (ev.key === 'ArrowLeft' && idx > 0) {
+        document.getElementById('otpDigit' + (idx - 1)).focus();
+      } else if (ev.key === 'ArrowRight' && idx < 5) {
+        document.getElementById('otpDigit' + (idx + 1)).focus();
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        verifyStudentOtpAndLogin();
+      }
+    }
+
+    function fillOtpBoxesFromString(rawStr) {
+      const digits = String(rawStr || '').replace(/\D/g, '').slice(0, 6);
+      if (!digits) return;
+      for (let i = 0; i < 6; i++) {
+        const ch = digits[i] || '';
+        const box = document.getElementById('otpDigit' + i);
+        if (box) {
+          box.value = ch;
+          box.classList.toggle('filled', Boolean(ch));
+        }
+      }
+      const focusIdx = Math.min(5, digits.length);
+      const target = document.getElementById('otpDigit' + focusIdx);
+      if (target) target.focus();
+    }
+
+    function handleOtpPaste(ev) {
+      const pasted = (ev.clipboardData || window.clipboardData) ? (ev.clipboardData || window.clipboardData).getData('text') : '';
+      const digits = String(pasted || '').replace(/\D/g, '');
+      if (digits.length > 0) {
+        ev.preventDefault();
+        fillOtpBoxesFromString(digits);
+      }
+    }
+
+    function resetOtpLoginStep() {
+      stopOtpResendTimer();
+      clearOtpDigitBoxes();
+      document.getElementById('otpVerifyError').classList.add('hidden');
+      document.getElementById('otpRequestError').classList.add('hidden');
+      document.getElementById('otpStepVerifyWrap').classList.add('hidden');
+      document.getElementById('otpStepEmailWrap').classList.remove('hidden');
+      setTimeout(() => document.getElementById('otpEmailInput').focus(), 40);
+    }
+
+    async function requestStudentOtpCode(isResend = false) {
+      const errEl = isResend ? document.getElementById('otpVerifyError') : document.getElementById('otpRequestError');
+      errEl.classList.add('hidden');
+
+      const email = document.getElementById('otpEmailInput').value.trim();
+      const optCccd = document.getElementById('otpOptionalCccdInput').value.trim();
+      if (!email) {
+        errEl.textContent = 'Vui lòng nhập địa chỉ Gmail của sinh viên.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+
+      try {
+        showLoading('Đang kiểm tra Gmail sinh viên & gửi mã OTP 6 chữ số...');
+        const res = await runGAS('apiRequestStudentEmailOtp', email, optCccd);
+        if (res && res.requireCccdDisambiguation) {
+          document.getElementById('otpDisambiguateCccdWrap').classList.remove('hidden');
+          errEl.textContent = res.message;
+          errEl.classList.remove('hidden');
+          return;
+        }
+        STATE.otpEmailPending = email;
+        document.getElementById('otpStepEmailWrap').classList.add('hidden');
+        document.getElementById('otpStepVerifyWrap').classList.remove('hidden');
+        document.getElementById('otpSentGreeting').textContent = `Xin chào ${res.studentName || 'bạn'} — Mã OTP 6 số đã được gửi!`;
+        document.getElementById('otpSentSubtext').textContent = `Kiểm tra hộp thư ${res.maskedEmail || email} (kể cả mục Quảng cáo/Spam). Hiệu lực 05 phút.`;
+
+        clearOtpDigitBoxes();
+        startOtpResendCountdown(res.cooldownSeconds || 30);
+        toast(res.message);
+        setTimeout(() => document.getElementById('otpDigit0').focus(), 50);
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove('hidden');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function verifyStudentOtpAndLogin() {
+      const errEl = document.getElementById('otpVerifyError');
+      errEl.classList.add('hidden');
+      const email = STATE.otpEmailPending || document.getElementById('otpEmailInput').value.trim();
+      const otpCode = collectOtpCodeFromBoxes();
+      const optCccd = document.getElementById('otpOptionalCccdInput').value.trim();
+
+      if (otpCode.length !== 6) {
+        errEl.textContent = 'Vui lòng nhập đủ 6 chữ số OTP vừa gửi vào Gmail của bạn.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+
+      try {
+        showLoading('Đang xác thực mã OTP 6 số...');
+        const res = await runGAS('apiVerifyStudentEmailOtp', email, otpCode, optCccd);
+        stopOtpResendTimer();
+        clearOtpDigitBoxes();
+        STATE.token = res.token;
+        STATE.user = res.user;
+        STATE.config = res.config || {};
+        STATE.pendingBootstrap = res.bootstrap || null;
+        safeSetStorage('ktx_ct01_token', res.token);
+        toast(res.message || 'Đăng nhập bằng Gmail OTP thành công!');
+        enterApp();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove('hidden');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    const AUTO_SYNC_INTERVAL_MS = 5 * 60 * 1000; // Tự động 5 phút đồng bộ 1 lần
+
+    function updateLastSyncLabel(timeStr) {
+      const el = document.getElementById('lastSyncTimeText');
+      if (!el) return;
+      const t = timeStr || new Date().toLocaleTimeString('vi-VN', { hour12: false });
+      el.textContent = 'Cập nhật lúc: ' + t;
+    }
+
+    let __appDialogResolver = null;
+    let __appDialogIsPrompt = false;
+
+    function appConfirm(message, title = 'Xác nhận thao tác') {
+      return new Promise((resolve) => {
+        __appDialogResolver = resolve;
+        __appDialogIsPrompt = false;
+        document.getElementById('appDialogTitle').textContent = title;
+        document.getElementById('appDialogMessage').textContent = message;
+        document.getElementById('appDialogInputWrap').classList.add('hidden');
+        const modal = document.getElementById('appDialogModal');
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+      });
+    }
+
+    function appPrompt(message, title = 'Nhập thông tin') {
+      return new Promise((resolve) => {
+        __appDialogResolver = resolve;
+        __appDialogIsPrompt = true;
+        document.getElementById('appDialogTitle').textContent = title;
+        document.getElementById('appDialogMessage').textContent = message;
+        const wrap = document.getElementById('appDialogInputWrap');
+        const inp = document.getElementById('appDialogInput');
+        wrap.classList.remove('hidden');
+        inp.value = '';
+        const modal = document.getElementById('appDialogModal');
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+        setTimeout(() => inp.focus(), 40);
+      });
+    }
+
+    function resolveAppDialog(accepted) {
+      const modal = document.getElementById('appDialogModal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      const fn = __appDialogResolver;
+      __appDialogResolver = null;
+      if (!fn) return;
+      if (__appDialogIsPrompt) {
+        fn(accepted ? document.getElementById('appDialogInput').value : '');
+      } else {
+        fn(Boolean(accepted));
+      }
+    }
+
+    function isAnyModalOpen() {
+      const modalIds = ['signModal', 'emailPreviewModal', 'returnModal', 'previewModal', 'exportModal', 'studentModal', 'userModal', 'pwdModal', 'appDialogModal'];
+      return modalIds.some(id => {
+        const el = document.getElementById(id);
+        return el && !el.classList.contains('hidden');
+      });
+    }
+
+    function startAutoSyncTimer() {
+      stopAutoSyncTimer();
+      updateLastSyncLabel();
+      STATE.autoSyncTimerId = setInterval(() => {
+        if (STATE.token && STATE.user && !document.hidden) {
+          syncAllDataNow(true);
+        }
+      }, AUTO_SYNC_INTERVAL_MS);
+    }
+
+    function stopAutoSyncTimer() {
+      if (STATE.autoSyncTimerId) {
+        clearInterval(STATE.autoSyncTimerId);
+        STATE.autoSyncTimerId = null;
+      }
+    }
+
+    async function syncAllDataNow(silent = false) {
+      if (!STATE.token || !STATE.user || STATE.isSyncing) return;
+      // Nếu tự động đồng bộ ngầm mà người dùng đang mở hộp thoại nhập liệu thì hoãn sang chu kỳ kế tiếp để tránh gián đoạn
+      if (silent && isAnyModalOpen()) return;
+
+      STATE.isSyncing = true;
+      const spinEl = document.getElementById('syncIconSpin');
+      if (spinEl) spinEl.classList.add('animate-spin');
+      if (!silent) showLoading('Đang đồng bộ dữ liệu mới nhất...');
+
+      try {
+        const batchFilter = document.getElementById('filterRegBatch') ? document.getElementById('filterRegBatch').value : 'ALL';
+        const statusFilter = document.getElementById('filterRegStatus') ? document.getElementById('filterRegStatus').value : 'ALL';
+        const res = await runGAS('apiSyncDashboardData', STATE.token, { batchId: batchFilter, status: statusFilter });
+
+        if (res && res.ok) {
+          STATE.config = res.config || STATE.config;
+          if (STATE.user.role === 'STUDENT') {
+            await loadStudentPortal();
+          } else {
+            STATE.batches = res.batches || STATE.batches;
+            STATE.registrations = res.registrations || STATE.registrations;
+            STATE.students = res.students || STATE.students;
+
+            const sel = document.getElementById('filterRegBatch');
+            if (sel) {
+              const cur = sel.value;
+              sel.innerHTML = `<option value="ALL">Tất cả đợt hồ sơ</option>` +
+                STATE.batches.map(b => `<option value="${b.BatchId}">${esc(b.BatchName)} (${b.Stats.total} SV)</option>`).join('');
+              if (cur) sel.value = cur;
+            }
+            renderBatchesList();
+            renderReviewStats();
+            renderRegistrationsTable();
+
+            const badge = document.getElementById('stuTotalBadge');
+            if (badge) badge.textContent = STATE.students.length + ' sinh viên';
+            updateCccdSyncStatusBadge(res.cccdSync, STATE.students);
+            renderStudentsTable();
+            renderSingleStudentSelect();
+            renderMultiStudentPicker();
+
+            if (res.quota && res.quota.remaining >= 0) {
+              document.getElementById('mailQuotaBadge').textContent = `Hạn mức Email hôm nay: còn ${res.quota.remaining} lượt`;
+            }
+          }
+          const shortTime = new Date().toLocaleTimeString('vi-VN', { hour12: false });
+          updateLastSyncLabel(shortTime);
+          if (!silent) {
+            const cccdNote = (res.cccdSync && res.cccdSync.updatedColE > 0)
+              ? ` • Chuẩn hóa ${res.cccdSync.updatedColE} CCCD Cột K → E đủ 12 số`
+              : '';
+            const accNote = res.newAccountsSynced ? ` • +${res.newAccountsSynced} TK SV mới` : '';
+            toast(`Đã đồng bộ dữ liệu thành công lúc ${shortTime}${cccdNote}${accNote}!`);
+            // Đặt lại chu kỳ 5 phút tính từ lần bấm đồng bộ thủ công
+            startAutoSyncTimer();
+          }
+        }
+      } catch (err) {
+        if (!silent) toast('Lỗi đồng bộ: ' + err.message, 'error');
+      } finally {
+        STATE.isSyncing = false;
+        if (spinEl) spinEl.classList.remove('animate-spin');
+        if (!silent) hideLoading();
+      }
+    }
+
+    async function handleLogout() {
+      stopAutoSyncTimer();
+      try { await runGAS('apiLogout', STATE.token); } catch (e) {}
+      safeRemoveStorage('ktx_ct01_token');
+      STATE.token = '';
+      STATE.user = null;
+      stopOtpResendTimer();
+      document.getElementById('otpStepVerifyWrap').classList.add('hidden');
+      document.getElementById('otpStepEmailWrap').classList.remove('hidden');
+      document.getElementById('appView').classList.add('hidden');
+      document.getElementById('loginView').classList.remove('hidden');
+      document.getElementById('loginPassword').value = '';
+    }
+
+    function enterApp() {
+      document.getElementById('directSignView').classList.add('hidden');
+      document.getElementById('loginView').classList.add('hidden');
+      document.getElementById('appView').classList.remove('hidden');
+      document.getElementById('headerUnitName').textContent = STATE.config.TEN_DON_VI || 'Ký túc xá Phân hiệu Long An';
+      document.getElementById('headerUserName').textContent = STATE.user.fullName;
+      const roleLabel = STATE.user.role === 'ADMIN'
+        ? 'Quản trị viên (Toàn quyền)'
+        : (STATE.user.role === 'STAFF' ? 'Chuyên viên Quản lý Hồ sơ' : 'Sinh viên');
+      document.getElementById('headerUserRole').textContent = roleLabel;
+
+      const nav = document.getElementById('mainNav');
+      let tabs = [];
+      if (STATE.user.role === 'STUDENT') {
+        tabs = [{ id: 'student-portal', label: 'Thông tin & Ký hồ sơ CT01' }];
+      } else if (STATE.user.role === 'STAFF') {
+        tabs = [
+          { id: 'review', label: 'Kiểm tra, Gửi mail & Duyệt hồ sơ' },
+          { id: 'batches', label: 'Đợt hồ sơ & Tải phiếu' },
+          { id: 'students', label: 'Data sinh viên' }
+        ];
+      } else {
+        tabs = [
+          { id: 'review', label: 'Kiểm tra, Ký thay, Gửi mail & Duyệt hồ sơ' },
+          { id: 'batches', label: 'Tạo đợt & Xuất Word/PDF NĐ30' },
+          { id: 'students', label: 'Data sinh viên' },
+          { id: 'users', label: 'Tài khoản & Phân quyền' },
+          { id: 'config', label: 'Cấu hình NĐ30, Chữ ký BQL & Email' }
+        ];
+      }
+
+      nav.innerHTML = tabs.map((t, i) => `
+        <button onclick="switchTab('${t.id}')" id="nav-${t.id}"
+          class="nav-btn px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-blue-100 hover:bg-white/10 transition ${i === 0 ? 'active' : ''}">
+          ${t.label}
+        </button>
+      `).join('');
+
+      const isAdmin = STATE.user.role === 'ADMIN';
+      document.getElementById('createBatchCard').classList.toggle('hidden', !isAdmin);
+      document.getElementById('stuAdminActions').classList.toggle('hidden', !isAdmin);
+      document.getElementById('btnToolbarAdminSignNext').classList.toggle('hidden', !isAdmin);
+      document.getElementById('btnToolbarApplySavedSig').classList.toggle('hidden', !isAdmin);
+      document.getElementById('chkAutoInviteOnCreate').checked = String(STATE.config.AUTO_EMAIL_ON_CREATE || 'TRUE').toUpperCase() === 'TRUE';
+
+      switchTab(tabs[0].id);
+      startAutoSyncTimer();
+    }
+
+    function applyBatchesToUI(batchesList) {
+      STATE.batches = batchesList || [];
+      const sel = document.getElementById('filterRegBatch');
+      if (sel) {
+        const cur = sel.value;
+        sel.innerHTML = `<option value="ALL">Tất cả đợt hồ sơ</option>` +
+          STATE.batches.map(b => `<option value="${b.BatchId}">${esc(b.BatchName)} (${b.Stats.total} SV)</option>`).join('');
+        if (cur && (cur === 'ALL' || STATE.batches.some(b => b.BatchId === cur))) sel.value = cur;
+      }
+      renderBatchesList();
+    }
+
+    function switchTab(tabId) {
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      const panel = document.getElementById('tab-' + tabId);
+      const btn = document.getElementById('nav-' + tabId);
+      if (panel) panel.classList.remove('hidden');
+      if (btn) btn.classList.add('active');
+
+      const boot = STATE.pendingBootstrap;
+      if (boot) {
+        STATE.pendingBootstrap = null;
+        if (tabId === 'student-portal' && boot.student) {
+          applyStudentPortalPayload(boot);
+          return;
+        }
+        if (tabId === 'review' && Array.isArray(boot.batches) && Array.isArray(boot.registrations)) {
+          applyBatchesToUI(boot.batches);
+          STATE.registrations = boot.registrations;
+          renderReviewStats();
+          renderRegistrationsTable();
+          loadMailQuota();
+          return;
+        }
+      }
+
+      if (tabId === 'student-portal') loadStudentPortal(STATE.registrations.length > 0);
+      if (tabId === 'review') {
+        const silent = STATE.registrations.length > 0;
+        Promise.all([loadBatches(), loadRegistrations(silent)]);
+        loadMailQuota();
+      }
+      if (tabId === 'batches') { Promise.all([loadStudents(), loadBatches()]); }
+      if (tabId === 'students') loadStudents();
+      if (tabId === 'users') loadUsers();
+      if (tabId === 'config') { loadConfig(); loadLogs(); }
+    }
+
+    // =========================================================================
+    // CỔNG SINH VIÊN (4 BƯỚC RÕ RÀNG: KHỞI TẠO -> ĐÃ KÝ -> KIỂM TRA XONG -> ĐĂNG KÝ XONG)
+    // =========================================================================
+    async function loadStudentPortal(silent = false) {
+      try {
+        if (!silent) showLoading('Đang tải hồ sơ của bạn...');
+        const res = await runGAS('apiGetStudentPortal', STATE.token);
+        applyStudentPortalPayload(res);
+      } catch (err) {
+        if (!silent) toast(err.message, 'error');
+      } finally {
+        if (!silent) hideLoading();
+      }
+    }
+
+    function applyStudentPortalPayload(res) {
+      if (!res || !res.student) return;
+      const s = res.student;
+        STATE.config = res.config || STATE.config;
+        STATE.studentProfile = s;
+        STATE.studentSavedSig = res.savedSignature || { hasSaved: false, dataUrl: '', updatedAt: '' };
+        if (!STATE.studentSavedSig.hasSaved) {
+          const localUrl = getCachedStudentSigLocally(s.Cccd);
+          if (localUrl) {
+            STATE.studentSavedSig = { hasSaved: true, dataUrl: localUrl, updatedAt: 'Lưu trên trình duyệt này' };
+          }
+        }
+        renderStudentSavedSigCard();
+
+        document.getElementById('stuProfileCard').innerHTML = `
+          <div class="flex justify-between py-1.5 border-b border-slate-100"><span class="text-slate-500">Họ và tên:</span><span class="font-bold text-slate-900">${esc(s.FullName)}</span></div>
+          <div class="flex justify-between py-1.5 border-b border-slate-100"><span class="text-slate-500">Ngày sinh:</span><span class="font-medium">${esc(s.Dob)}</span></div>
+          <div class="flex justify-between py-1.5 border-b border-slate-100"><span class="text-slate-500">Giới tính:</span><span class="font-medium">${esc(s.Gender)}</span></div>
+          <div class="flex justify-between py-1.5 border-b border-slate-100"><span class="text-slate-500">Số ĐDCN (CCCD):</span><span class="font-mono font-semibold text-blue-800">${esc(s.Cccd)}</span></div>
+          <div class="flex justify-between py-1.5 border-b border-slate-100"><span class="text-slate-500">Số điện thoại:</span><span class="font-medium">${esc(s.Phone)}</span></div>
+          <div class="flex justify-between py-1.5 border-b border-slate-100"><span class="text-slate-500">Email:</span><span class="font-medium">${esc(s.Email || 'Chưa cập nhật')}</span></div>
+          <div class="flex justify-between py-1.5"><span class="text-slate-500">Phòng KTX:</span><span class="font-medium">${esc(s.Room || '-')}</span></div>
+        `;
+
+        const canEdit = String(STATE.config.ALLOW_STUDENT_EDIT_CONTACT).toUpperCase() === 'TRUE';
+        document.getElementById('stuContactEditWrap').classList.toggle('hidden', !canEdit);
+        if (canEdit) {
+          document.getElementById('stuEditPhone').value = s.Phone || '';
+          document.getElementById('stuEditEmail').value = s.Email || '';
+        }
+
+        const listEl = document.getElementById('stuRegList');
+        if (!res.registrations || res.registrations.length === 0) {
+          listEl.innerHTML = `<div class="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-500 text-sm">Hiện tại bạn chưa có đợt hồ sơ đăng ký tạm trú nào.</div>`;
+          return;
+        }
+
+        STATE.registrations = res.registrations;
+        listEl.innerHTML = res.registrations.map(r => {
+          const meta = STATUS_META[r.Status] || { label: r.Status, cls: 'bg-slate-100' };
+          const step1 = true;
+          const step2 = ['DA_GUI', 'DU_HO_SO', 'DA_DANG_KY'].includes(r.Status);
+          const step3 = ['DU_HO_SO', 'DA_DANG_KY'].includes(r.Status);
+          const step4 = r.Status === 'DA_DANG_KY';
+
+          const canSign = ['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(r.Status);
+          const canRecall = r.Status === 'DA_GUI';
+
+          return `
+            <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <div class="font-bold text-slate-900">${esc(r.BatchName)}</div>
+                  <div class="text-xs text-slate-500 mt-0.5">Mã hồ sơ: ${esc(r.RegId)} • Tạo lúc: ${esc(r.BatchCreatedAt)}</div>
+                </div>
+                <span class="px-3 py-1 rounded-full text-xs font-semibold ${meta.cls}">${meta.label}</span>
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-[11px]">
+                ${renderStepBox(1, '1. Khởi tạo & Mời ký', step1)}
+                ${renderStepBox(2, '2. SV ký điện tử', step2)}
+                ${renderStepBox(3, '3. Kiểm tra xong', step3)}
+                ${renderStepBox(4, '4. Đăng ký xong', step4)}
+              </div>
+
+              ${r.Status === 'YEU_CAU_BO_SUNG' ? `
+                <div class="text-xs bg-red-50 border border-red-200 text-red-800 rounded-lg p-3">
+                  <div class="font-bold mb-0.5">Ban Quản lý trả hồ sơ & yêu cầu ký/bổ sung lại:</div>
+                  <div>${esc(r.StaffNote || 'Vui lòng kiểm tra lại thông tin và ký gửi lại.')}</div>
+                </div>
+              ` : ''}
+
+              ${r.Status === 'DU_HO_SO' ? `
+                <div class="text-xs bg-sky-50 border border-sky-200 text-sky-900 rounded-lg p-2.5">
+                  Hồ sơ đã được Ban Quản lý <b>kiểm tra xong (Đủ hồ sơ)</b> và đang thực hiện đăng ký tạm trú với cơ quan Công an.
+                </div>
+              ` : ''}
+
+              ${r.Status === 'DA_DANG_KY' ? `
+                <div class="text-xs bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-lg p-2.5">
+                  Thủ tục đăng ký tạm trú theo Mẫu CT01 của bạn đã <b>đăng ký xong</b>${r.RegisteredAt ? ` lúc ${esc(r.RegisteredAt)}` : ''}.
+                </div>
+              ` : ''}
+
+              ${r.SignatureDataUrl ? `
+                <div class="bg-slate-50 rounded-lg p-2.5 border border-slate-200 space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                    <div><b>Chữ ký điện tử đã gửi</b> • Lúc: ${esc(r.SubmittedAt || r.SignedAt || '-')}</div>
+                    <button type="button" onclick="togglePortalSig('${r.RegId}')" id="btnPortalSig_${r.RegId}"
+                      class="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded text-xs font-semibold text-blue-700">
+                      Hiện chữ ký đã gửi
+                    </button>
+                  </div>
+                  <div id="boxPortalSig_${r.RegId}" class="hidden pt-1">
+                    <img src="${r.SignatureDataUrl}" class="h-14 w-36 object-contain checkerboard rounded border bg-white p-1" />
+                  </div>
+                </div>
+              ` : ''}
+
+              <div class="flex flex-wrap items-center gap-2 pt-1">
+                ${canSign ? `
+                  <button onclick="openSignModal('${r.RegId}')" class="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-lg text-sm font-semibold">
+                    ${r.Status === 'YEU_CAU_BO_SUNG' ? 'Ký lại & Gửi lại hồ sơ' : 'Kiểm tra & Ký điện tử trên màn hình'}
+                  </button>
+                ` : ''}
+                ${canRecall ? `
+                  <button onclick="recallMySubmission('${r.RegId}')" class="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-sm font-semibold">
+                    Thu hồi để ký lại
+                  </button>
+                ` : ''}
+                <button onclick="openCT01Preview('${r.RegId}')" class="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-sm font-medium">
+                  Xem Tờ khai CT01 chuẩn NĐ30
+                </button>
+
+              </div>
+            </div>
+          `;
+        }).join('');
+
+      // Nếu sinh viên bấm từ Ô "Đăng nhập để ký" trong Email, tự mở luôn hộp thoại ký
+      if (STATE.pendingLoginRegId) {
+        const target = STATE.registrations.find(x => x.RegId === STATE.pendingLoginRegId);
+        STATE.pendingLoginRegId = '';
+        if (target && ['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(target.Status)) {
+          openSignModal(target.RegId);
+        }
+      }
+    }
+
+    function renderStudentSavedSigCard() {
+      const badge = document.getElementById('stuSavedSigBadge');
+      const box = document.getElementById('stuSavedSigBox');
+      const clearBtn = document.getElementById('btnClearStudentSavedSig');
+      if (!badge || !box) return;
+
+      const sv = STATE.studentSavedSig || { hasSaved: false, dataUrl: '', updatedAt: '' };
+      if (sv.hasSaved && sv.dataUrl) {
+        badge.className = 'text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold';
+        badge.textContent = '✓ Đã lưu';
+        clearBtn.classList.remove('hidden');
+        box.innerHTML = `
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] text-slate-500">Cập nhật: <b>${esc(sv.updatedAt || 'Gần đây')}</b></span>
+            <button type="button" onclick="toggleMySavedSigPreview()" class="text-[11px] font-semibold text-blue-700 hover:underline">
+              ${STATE.showStudentSavedSigPreview ? 'Ẩn chữ ký' : 'Xem chữ ký lưu'}
+            </button>
+          </div>
+          ${STATE.showStudentSavedSigPreview ? `
+            <div class="h-16 rounded-lg border border-emerald-200 bg-white checkerboard flex items-center justify-center p-1.5">
+              <img src="${sv.dataUrl}" class="max-h-12 max-w-full object-contain" alt="Chữ ký mẫu đã lưu" />
+            </div>
+          ` : `<div class="text-[11px] text-emerald-800">Chữ ký sẽ tự động nạp sẵn cho các đợt đăng ký tạm trú về sau.</div>`}
+        `;
+      } else {
+        badge.className = 'text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-semibold';
+        badge.textContent = 'Chưa lưu';
+        clearBtn.classList.add('hidden');
+        box.innerHTML = `<div class="text-[11px] text-slate-500">Bạn chưa lưu chữ ký mẫu. Khi ký hồ sơ (hoặc bấm nút bên dưới), hệ thống sẽ lưu lại chữ ký để dùng cho các học kỳ sau.</div>`;
+      }
+    }
+
+    function toggleMySavedSigPreview() {
+      STATE.showStudentSavedSigPreview = !STATE.showStudentSavedSigPreview;
+      renderStudentSavedSigCard();
+    }
+
+    function openStudentSavedSigVaultModal() {
+      const s = STATE.studentProfile;
+      if (!s) return;
+      STATE.activeSignReg = null;
+      STATE.activeVaultStudent = s;
+      STATE.uploadedImageObj = null;
+      document.getElementById('sigFileInput').value = '';
+      clearDrawCanvas();
+      switchSigTab('DRAW');
+      configureSignModalUI('STUDENT_VAULT', {
+        RegId: 'CHU_KY_MAU',
+        FullName: s.FullName,
+        Dob: s.Dob,
+        Gender: s.Gender,
+        Cccd: s.Cccd,
+        Phone: s.Phone,
+        Email: s.Email,
+        Status: 'CHO_KY'
+      });
+      document.getElementById('sigPreviewFullName').textContent = s.FullName;
+      if (STATE.studentSavedSig && STATE.studentSavedSig.dataUrl) {
+        setSignaturePreview(STATE.studentSavedSig.dataUrl);
+      }
+      openModal('signModal');
+    }
+
+    async function clearMySavedSignature() {
+      if (!(await appConfirm('Xóa chữ ký mẫu đang lưu? Bạn vẫn có thể ký và lưu lại chữ ký mới bất cứ lúc nào.'))) return;
+      try {
+        showLoading('Đang xóa chữ ký lưu trữ...');
+        const res = await runGAS('apiStudentManageSavedSignature', STATE.token, { action: 'CLEAR' });
+        if (STATE.studentProfile) clearCachedStudentSigLocally(STATE.studentProfile.Cccd);
+        STATE.studentSavedSig = { hasSaved: false, dataUrl: '', updatedAt: '' };
+        renderStudentSavedSigCard();
+        toast(res.message);
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    function togglePortalSig(regId) {
+      const box = document.getElementById('boxPortalSig_' + regId);
+      const btn = document.getElementById('btnPortalSig_' + regId);
+      if (!box || !btn) return;
+      const isHidden = box.classList.toggle('hidden');
+      btn.textContent = isHidden ? 'Hiện chữ ký đã gửi' : 'Ẩn chữ ký đã gửi';
+    }
+
+    function renderStepBox(num, title, done) {
+      return `
+        <div class="p-2 rounded-lg border ${done ? 'bg-emerald-50 border-emerald-300 text-emerald-800 font-semibold' : 'bg-slate-50 border-slate-200 text-slate-400'}">
+          <div class="text-xs font-bold mb-0.5">${done ? '✓' : num}</div>
+          <div>${title}</div>
+        </div>
+      `;
+    }
+
+    async function saveStudentContact() {
+      try {
+        showLoading('Đang lưu liên hệ...');
+        const phone = document.getElementById('stuEditPhone').value.trim();
+        const email = document.getElementById('stuEditEmail').value.trim();
+        const res = await runGAS('apiStudentUpdateContact', STATE.token, phone, email);
+        toast(res.message);
+        loadStudentPortal();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function recallMySubmission(regId) {
+      if (!(await appConfirm('Bạn muốn thu hồi hồ sơ đang chờ kiểm tra để ký lại?'))) return;
+      try {
+        showLoading('Đang thu hồi hồ sơ...');
+        const res = await runGAS('apiStudentRecallSubmission', STATE.token, regId);
+        toast(res.message);
+        loadStudentPortal();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    // =========================================================================
+    // ENGINE TÁCH NỀN & CHUẨN HÓA KÍCH THƯỚC CHỮ KÝ VỪA KHÍT KHUNG
+    // =========================================================================
+    function processSignatureImage(img, threshold, inkMode) {
+      const maxDim = 640;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+
+      const off = document.createElement('canvas');
+      off.width = w;
+      off.height = h;
+      const ctx = off.getContext('2d');
+      ctx.drawImage(img, 0, 0, w, h);
+
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const d = imgData.data;
+      const feather = 28;
+
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
+        if (a < 10) { d[i + 3] = 0; continue; }
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (lum >= threshold) {
+          d[i + 3] = 0;
+        } else {
+          let newAlpha = 255;
+          if (lum > threshold - feather) {
+            newAlpha = Math.round(((threshold - lum) / feather) * 255);
+          }
+          d[i + 3] = Math.min(a, newAlpha);
+          if (inkMode === 'BLUE') {
+            d[i] = 11; d[i + 1] = 46; d[i + 2] = 138;
+          } else if (inkMode === 'BLACK') {
+            d[i] = 17; d[i + 1] = 24; d[i + 2] = 39;
+          }
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+      return trimTransparentCanvas(off);
+    }
+
+    /**
+     * Cắt sát vùng nét mực và chuẩn hóa tỷ lệ PNG để ảnh chữ ký luôn nằm gọn trong khung Chủ hộ / Người kê khai.
+     */
+    function trimTransparentCanvas(sourceCanvas) {
+      const w = sourceCanvas.width, h = sourceCanvas.height;
+      const ctx = sourceCanvas.getContext('2d');
+      const data = ctx.getImageData(0, 0, w, h).data;
+      let minX = w, minY = h, maxX = -1, maxY = -1;
+
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (data[(y * w + x) * 4 + 3] > 20) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (maxX < minX || maxY < minY) return '';
+
+      const pad = 6;
+      const cw = Math.min(w, maxX - minX + 1 + pad * 2);
+      const ch = Math.min(h, maxY - minY + 1 + pad * 2);
+      const sx = Math.max(0, minX - pad);
+      const sy = Math.max(0, minY - pad);
+
+      const maxOutW = 380;
+      const maxOutH = 165;
+      const ratio = Math.min(1, maxOutW / cw, maxOutH / ch);
+      const out = document.createElement('canvas');
+      out.width = Math.max(1, Math.round(cw * ratio));
+      out.height = Math.max(1, Math.round(ch * ratio));
+      out.getContext('2d').drawImage(sourceCanvas, sx, sy, cw, ch, 0, 0, out.width, out.height);
+      return out.toDataURL('image/png');
+    }
+
+    const __sigPadFlushers = {};
+    function flushSignaturePadNow(canvasId) {
+      if (__sigPadFlushers[canvasId]) __sigPadFlushers[canvasId]();
+    }
+
+    function initSignaturePad(canvasId, colorSelectId, widthRangeId, onUpdate) {
+      const canvas = document.getElementById(canvasId);
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      let drawing = false;
+      let trimTimer = null;
+
+      function getPos(e) {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / (rect.width || 1);
+        const scaleY = canvas.height / (rect.height || 1);
+        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+        return { x: (clientX - rect.left) * scaleX, y: (clientY - rect.top) * scaleY };
+      }
+
+      const start = (e) => {
+        e.preventDefault();
+        drawing = true;
+        const p = getPos(e);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = colorSelectId ? document.getElementById(colorSelectId).value : '#0b2e8a';
+        ctx.lineWidth = widthRangeId ? parseFloat(document.getElementById(widthRangeId).value) : 2.8;
+      };
+      const move = (e) => {
+        if (!drawing) return;
+        e.preventDefault();
+        const p = getPos(e);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+      };
+      __sigPadFlushers[canvasId] = () => {
+        if (trimTimer) {
+          clearTimeout(trimTimer);
+          trimTimer = null;
+          onUpdate(trimTransparentCanvas(canvas));
+        }
+      };
+
+      const startClearTimer = () => {
+        if (trimTimer) {
+          clearTimeout(trimTimer);
+          trimTimer = null;
+        }
+      };
+      canvas.addEventListener('mousedown', startClearTimer);
+      canvas.addEventListener('touchstart', startClearTimer, { passive: true });
+
+      const end = () => {
+        if (!drawing) return;
+        drawing = false;
+        if (trimTimer) clearTimeout(trimTimer);
+        trimTimer = setTimeout(() => {
+          trimTimer = null;
+          onUpdate(trimTransparentCanvas(canvas));
+        }, 75);
+      };
+
+      canvas.addEventListener('mousedown', start);
+      canvas.addEventListener('mousemove', move);
+      window.addEventListener('mouseup', end);
+      canvas.addEventListener('touchstart', start, { passive: false });
+      canvas.addEventListener('touchmove', move, { passive: false });
+      window.addEventListener('touchend', end);
+    }
+
+    function clearDrawCanvas() {
+      const canvas = document.getElementById('drawCanvas');
+      canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+      setSignaturePreview('');
+    }
+
+    function switchSigTab(tab) {
+      document.getElementById('sigTabDraw').className = tab === 'DRAW'
+        ? 'flex-1 py-2 rounded-lg text-sm font-semibold bg-blue-700 text-white'
+        : 'flex-1 py-2 rounded-lg text-sm font-semibold bg-slate-100 text-slate-700';
+      document.getElementById('sigTabUpload').className = tab === 'UPLOAD'
+        ? 'flex-1 py-2 rounded-lg text-sm font-semibold bg-blue-700 text-white'
+        : 'flex-1 py-2 rounded-lg text-sm font-semibold bg-slate-100 text-slate-700';
+      document.getElementById('sigPanelDraw').classList.toggle('hidden', tab !== 'DRAW');
+      document.getElementById('sigPanelUpload').classList.toggle('hidden', tab !== 'UPLOAD');
+    }
+
+    function handleSignatureFileUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onload = () => {
+          STATE.uploadedImageObj = img;
+          reprocessUploadedSignature();
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function reprocessUploadedSignature() {
+      const threshold = parseInt(document.getElementById('bgThreshold').value, 10);
+      document.getElementById('thresholdVal').textContent = threshold;
+      if (!STATE.uploadedImageObj) return;
+      const inkMode = document.getElementById('inkMode').value;
+      setSignaturePreview(processSignatureImage(STATE.uploadedImageObj, threshold, inkMode));
+    }
+
+    function setSignaturePreview(dataUrl) {
+      STATE.finalSignatureDataUrl = dataUrl || '';
+      const p1 = document.getElementById('sigTransparentPreview');
+      const p2 = document.getElementById('sigFormPreview');
+      const hint = document.getElementById('sigEmptyHint');
+      if (dataUrl) {
+        p1.src = dataUrl; p1.classList.remove('hidden');
+        p2.src = dataUrl; p2.classList.remove('hidden');
+        hint.classList.add('hidden');
+      } else {
+        p1.classList.add('hidden');
+        p2.classList.add('hidden');
+        hint.classList.remove('hidden');
+      }
+    }
+
+    function setupModalSavedSigBanner(savedUrl, savedAtText) {
+      STATE.activeModalSavedSigUrl = savedUrl || '';
+      const banner = document.getElementById('signSavedSigBanner');
+      if (savedUrl) {
+        document.getElementById('signSavedSigThumb').src = savedUrl;
+        document.getElementById('signSavedSigMeta').textContent = savedAtText
+          ? `Lưu lúc ${savedAtText} — Bấm "Dùng chữ ký đã lưu" để nạp ngay hoặc ký mới bên dưới.`
+          : 'Đã có chữ ký lưu sẵn — Bấm "Dùng chữ ký đã lưu" để nạp ngay hoặc ký mới bên dưới.';
+        banner.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+      }
+    }
+
+    function applySavedSigInSignModal() {
+      if (!STATE.activeModalSavedSigUrl) {
+        toast('Chưa có chữ ký lưu sẵn cho sinh viên này.', 'warn');
+        return;
+      }
+      setSignaturePreview(STATE.activeModalSavedSigUrl);
+      toast('Đã nạp chữ ký đã lưu vào khung Người kê khai!');
+    }
+
+    function configureSignModalUI(mode, reg) {
+      const isProxy = mode === 'ADMIN_PROXY';
+      const isVaultOnly = (mode === 'STUDENT_VAULT' || mode === 'ADMIN_STUDENT_VAULT');
+      const isAdminActor = (mode === 'ADMIN_PROXY' || mode === 'ADMIN_STUDENT_VAULT');
+      STATE.signModalMode = mode;
+
+      const header = document.getElementById('signModalHeader');
+      const title = document.getElementById('signModalTitle');
+      const subtitle = document.getElementById('signModalSubtitle');
+      const summary = document.getElementById('signStudentSummary');
+      const adminPanel = document.getElementById('adminProxyOptionsPanel');
+      const sampleBtn = document.getElementById('btnAdminGenSampleSig');
+      const saveFutureWrap = document.getElementById('saveSigFutureWrap');
+      const chkSaveFuture = document.getElementById('chkSaveSigForFuture');
+      const confirmWrap = document.getElementById('signConfirmWrap');
+      const confirmText = document.getElementById('signConfirmLabelText');
+      const submitBtn = document.getElementById('btnSubmitSignModal');
+      const nextBtn = document.getElementById('btnAdminSignAndNext');
+
+      header.className = isAdminActor
+        ? 'bg-violet-900 text-white px-5 py-3.5 flex items-center justify-between'
+        : (isVaultOnly ? 'bg-emerald-900 text-white px-5 py-3.5 flex items-center justify-between' : 'bg-blue-900 text-white px-5 py-3.5 flex items-center justify-between');
+
+      if (mode === 'ADMIN_PROXY') {
+        title.textContent = `✍️ Admin Ký thay Hồ sơ Mẫu CT01 — ${reg.FullName}`;
+      } else if (mode === 'ADMIN_STUDENT_VAULT') {
+        title.textContent = `💾 Lưu Chữ ký Mẫu dùng về sau — ${reg.FullName}`;
+      } else if (mode === 'STUDENT_VAULT') {
+        title.textContent = '💾 Tạo / Cập nhật Chữ ký điện tử lưu sẵn của bạn';
+      } else {
+        title.textContent = 'Kiểm tra thông tin & Ký điện tử Mẫu CT01 trên màn hình';
+      }
+      subtitle.classList.toggle('hidden', !isAdminActor);
+
+      const meta = STATUS_META[reg.Status] || { label: reg.Status || 'Chữ ký mẫu', cls: 'bg-slate-100 text-slate-700' };
+      summary.className = isAdminActor
+        ? 'bg-violet-50 border border-violet-200 rounded-xl p-3.5 text-sm grid grid-cols-1 sm:grid-cols-2 gap-1.5'
+        : 'bg-blue-50 border border-blue-200 rounded-xl p-3.5 text-sm grid grid-cols-1 sm:grid-cols-2 gap-1.5';
+      summary.innerHTML = `
+        <div><b>Họ và tên SV:</b> <span class="font-bold text-slate-900">${esc(reg.FullName)}</span></div>
+        <div><b>Ngày sinh:</b> ${esc(reg.Dob)} • <b>Giới tính:</b> ${esc(reg.Gender)}</div>
+        <div><b>Số ĐDCN (12 số):</b> <span class="font-mono font-bold text-blue-800">${esc(reg.Cccd)}</span></div>
+        ${isVaultOnly
+          ? `<div><b>Phòng KTX:</b> ${esc(reg.Room || '-')}</div>`
+          : `<div><b>Trạng thái hiện tại:</b> <span class="inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${meta.cls}">${meta.label}</span></div>`}
+        ${isProxy ? `<div class="sm:col-span-2 text-xs text-slate-600"><b>Đợt hồ sơ:</b> ${esc(reg.BatchName || reg.BatchId || '-')} • <b>Mã hồ sơ:</b> <span class="font-mono">${esc(reg.RegId)}</span></div>` : `
+          <div class="sm:col-span-2"><b>SĐT:</b> ${esc(reg.Phone || '-')} • <b>Email:</b> ${esc(reg.Email || '-')}</div>
+        `}
+      `;
+
+      adminPanel.classList.toggle('hidden', !isProxy);
+      sampleBtn.classList.toggle('hidden', !isAdminActor);
+      saveFutureWrap.classList.toggle('hidden', !isProxy);
+      chkSaveFuture.checked = true;
+
+      if (isProxy) {
+        document.getElementById('adminSignPhone').value = reg.Phone || '';
+        document.getElementById('adminSignEmail').value = reg.Email || '';
+        document.getElementById('adminSignNextStatus').value = reg.Status === 'DA_DANG_KY' ? 'DA_DANG_KY' : 'DU_HO_SO';
+        document.getElementById('adminSignNote').value = (reg.StaffNote && reg.Status !== 'YEU_CAU_BO_SUNG')
+          ? reg.StaffNote
+          : 'Admin ký thay theo ủy quyền của sinh viên';
+        document.getElementById('adminSignSendMail').checked = Boolean(reg.Email && reg.Email.includes('@'));
+
+        confirmWrap.className = 'flex items-start gap-2 text-xs text-violet-950 bg-violet-50 border border-violet-200 p-3 rounded-lg cursor-pointer';
+        confirmText.textContent = `Xác nhận Quản trị viên (${STATE.user ? STATE.user.username : 'admin'}) ký thay vào mục NGƯỜI KÊ KHAI trên Tờ khai Mẫu CT01 cho sinh viên ${reg.FullName} (${reg.Cccd}).`;
+        document.getElementById('chkConfirmInfo').checked = true;
+
+        submitBtn.className = 'px-5 py-2 text-sm bg-violet-700 hover:bg-violet-800 text-white font-semibold rounded-lg shadow-sm';
+        submitBtn.textContent = '✍️ Xác nhận Admin Ký thay';
+
+        const otherUnsignedCount = getFilteredRegistrationsForReview().filter(x =>
+          x.RegId !== reg.RegId && (!x.HasSignature || ['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(x.Status))
+        ).length;
+        nextBtn.classList.toggle('hidden', otherUnsignedCount === 0);
+        if (otherUnsignedCount > 0) {
+          nextBtn.textContent = `Lưu & Ký tiếp SV chưa ký (còn ${otherUnsignedCount})`;
+        }
+      } else if (isVaultOnly) {
+        confirmWrap.className = 'flex items-start gap-2 text-xs text-emerald-950 bg-emerald-50 border border-emerald-200 p-3 rounded-lg cursor-pointer';
+        confirmText.textContent = mode === 'ADMIN_STUDENT_VAULT'
+          ? `Lưu chữ ký mẫu này vào kho lưu trữ của sinh viên ${reg.FullName} (${reg.Cccd}) để tái sử dụng cho các đợt đăng ký tạm trú về sau.`
+          : 'Tôi đồng ý lưu chữ ký điện tử này làm chữ ký mẫu cá nhân để sử dụng nhanh cho các đợt đăng ký tạm trú về sau.';
+        document.getElementById('chkConfirmInfo').checked = true;
+
+        submitBtn.className = 'px-5 py-2 text-sm bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded-lg shadow-sm';
+        submitBtn.textContent = '💾 Lưu chữ ký để dùng về sau';
+        nextBtn.classList.add('hidden');
+      } else {
+        confirmWrap.className = 'flex items-start gap-2 text-xs text-slate-700 bg-amber-50 border border-amber-200 p-3 rounded-lg cursor-pointer';
+        confirmText.textContent = 'Tôi xác nhận toàn bộ thông tin cá nhân ở trên là chính xác và đồng ý chèn chữ ký điện tử này vào Tờ khai thay đổi thông tin cư trú (Mẫu CT01).';
+        document.getElementById('chkConfirmInfo').checked = false;
+
+        submitBtn.className = 'px-5 py-2 text-sm bg-blue-700 hover:bg-blue-800 text-white font-semibold rounded-lg';
+        submitBtn.textContent = 'Ký & Gửi hồ sơ tạm trú';
+        nextBtn.classList.add('hidden');
+      }
+    }
+
+    function openSignModal(regId) {
+      const reg = STATE.registrations.find(r => r.RegId === regId);
+      if (!reg) return;
+      STATE.activeSignReg = reg;
+      STATE.activeVaultStudent = null;
+      STATE.uploadedImageObj = null;
+      document.getElementById('sigFileInput').value = '';
+      clearDrawCanvas();
+      switchSigTab('DRAW');
+      configureSignModalUI('STUDENT', reg);
+      document.getElementById('sigPreviewFullName').textContent = reg.FullName;
+
+      const savedUrl = (STATE.studentSavedSig && STATE.studentSavedSig.dataUrl) || getCachedStudentSigLocally(reg.Cccd);
+      const savedAt = (STATE.studentSavedSig && STATE.studentSavedSig.updatedAt) || '';
+      setupModalSavedSigBanner(savedUrl, savedAt);
+
+      if (reg.SignatureDataUrl) {
+        setSignaturePreview(reg.SignatureDataUrl);
+      } else if (savedUrl) {
+        setSignaturePreview(savedUrl);
+      }
+      openModal('signModal');
+    }
+
+    async function openAdminProxySignModal(regId) {
+      if (!STATE.user || STATE.user.role !== 'ADMIN') {
+        toast('Chỉ Quản trị viên (ADMIN) mới có quyền ký thay hồ sơ CT01.', 'error');
+        return;
+      }
+      const reg = STATE.registrations.find(r => r.RegId === regId);
+      if (!reg) return;
+      STATE.activeSignReg = reg;
+      STATE.activeVaultStudent = null;
+      STATE.uploadedImageObj = null;
+      document.getElementById('sigFileInput').value = '';
+      clearDrawCanvas();
+      switchSigTab('DRAW');
+      configureSignModalUI('ADMIN_PROXY', reg);
+      document.getElementById('sigPreviewFullName').textContent = reg.FullName;
+
+      const stuMatch = (STATE.students || []).find(s => s.StudentId === reg.StudentId || padCccd12Client(s.Cccd) === padCccd12Client(reg.Cccd));
+      const savedUrl = reg.SavedSignatureDataUrl || (stuMatch && stuMatch.SavedSignatureDataUrl) || getCachedStudentSigLocally(reg.Cccd);
+      const savedAt = reg.SavedSignatureAt || (stuMatch && stuMatch.SavedSignatureAt) || '';
+      setupModalSavedSigBanner(savedUrl, savedAt);
+
+      let existingSig = reg.SignatureDataUrl || '';
+      if (!existingSig && reg.HasSignature) {
+        try {
+          showLoading('Đang tải chữ ký hiện có của hồ sơ...');
+          const sigRes = await runGAS('apiGetSignatureImage', STATE.token, regId);
+          if (sigRes && sigRes.ok && sigRes.dataUrl) {
+            existingSig = sigRes.dataUrl;
+            reg.SignatureDataUrl = existingSig;
+          }
+        } catch (e) {} finally {
+          hideLoading();
+        }
+      }
+      if (existingSig) {
+        setSignaturePreview(existingSig);
+      } else if (savedUrl) {
+        setSignaturePreview(savedUrl);
+      }
+      openModal('signModal');
+    }
+
+    function openAdminStudentVaultModal(studentId) {
+      if (!STATE.user || STATE.user.role !== 'ADMIN') {
+        toast('Chỉ Quản trị viên (ADMIN) mới có quyền cập nhật kho chữ ký sinh viên.', 'error');
+        return;
+      }
+      const stu = (STATE.students || []).find(s => s.StudentId === studentId);
+      if (!stu) return;
+      STATE.activeSignReg = null;
+      STATE.activeVaultStudent = stu;
+      STATE.uploadedImageObj = null;
+      document.getElementById('sigFileInput').value = '';
+      clearDrawCanvas();
+      switchSigTab('DRAW');
+      configureSignModalUI('ADMIN_STUDENT_VAULT', stu);
+      document.getElementById('sigPreviewFullName').textContent = stu.FullName;
+
+      const savedUrl = stu.SavedSignatureDataUrl || getCachedStudentSigLocally(stu.Cccd);
+      setupModalSavedSigBanner(savedUrl, stu.SavedSignatureAt || '');
+      if (savedUrl) setSignaturePreview(savedUrl);
+      openModal('signModal');
+    }
+
+    function getFilteredRegistrationsForReview() {
+      const qEl = document.getElementById('filterRegSearch');
+      const q = qEl ? qEl.value.trim().toLowerCase() : '';
+      return (STATE.registrations || []).filter(r =>
+        !q ||
+        r.FullName.toLowerCase().includes(q) ||
+        r.Cccd.includes(q) ||
+        (r.Phone || '').includes(q) ||
+        (r.Email || '').toLowerCase().includes(q)
+      );
+    }
+
+    function openAdminProxySignFirstUnsigned() {
+      if (!STATE.user || STATE.user.role !== 'ADMIN') {
+        toast('Chỉ Quản trị viên (ADMIN) mới có quyền ký thay hồ sơ CT01.', 'error');
+        return;
+      }
+      const checkedIds = Array.from(document.querySelectorAll('.reg-chk:checked')).map(c => c.value);
+      if (checkedIds.length > 0) {
+        openAdminProxySignModal(checkedIds[0]);
+        return;
+      }
+      const list = getFilteredRegistrationsForReview();
+      const target = list.find(r => !r.HasSignature || ['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(r.Status));
+      if (target) {
+        openAdminProxySignModal(target.RegId);
+      } else if (list.length > 0) {
+        toast('Tất cả hồ sơ trong danh sách lọc hiện tại đã có chữ ký. Bạn có thể bấm "✍️ Ký lại" trên từng dòng nếu cần cập nhật chữ ký.', 'warn');
+      } else {
+        toast('Chưa có hồ sơ nào trong danh sách hiện tại.', 'warn');
+      }
+    }
+
+    function setAdminSignNotePreset(text) {
+      document.getElementById('adminSignNote').value = text;
+    }
+
+    function generateAdminSampleSigForActiveReg() {
+      const targetPerson = STATE.activeSignReg || STATE.activeVaultStudent;
+      if (!targetPerson) return;
+      const parts = String(targetPerson.FullName || '').trim().split(/\s+/).filter(Boolean);
+      const givenName = parts.length > 0 ? parts[parts.length - 1] : 'KyThay';
+      const inkColor = document.getElementById('drawColor').value || '#0b2e8a';
+
+      const canvas = document.getElementById('drawCanvas');
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      ctx.save();
+      ctx.strokeStyle = inkColor;
+      ctx.fillStyle = inkColor;
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // Vẽ nét ký đầu + chữ tên nghiêng tự nhiên + nét gạch dưới mềm mại trên drawCanvas
+      ctx.beginPath();
+      ctx.moveTo(205, 132);
+      ctx.bezierCurveTo(222, 68, 258, 58, 252, 118);
+      ctx.bezierCurveTo(248, 140, 272, 128, 286, 112);
+      ctx.stroke();
+
+      ctx.translate(278, 122);
+      ctx.rotate(-0.08);
+      ctx.font = 'italic 54px "Times New Roman", Georgia, serif';
+      ctx.fillText(givenName, 0, 0);
+      const textW = ctx.measureText(givenName).width;
+      ctx.restore();
+
+      ctx.save();
+      ctx.strokeStyle = inkColor;
+      ctx.lineWidth = 2.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(225, 146);
+      ctx.quadraticCurveTo(295 + textW * 0.5, 126, 315 + textW, 134);
+      ctx.stroke();
+      ctx.restore();
+
+      setSignaturePreview(trimTransparentCanvas(canvas));
+    }
+
+    function handleSignModalClipboardPaste(e) {
+      const modal = document.getElementById('signModal');
+      if (!modal || modal.classList.contains('hidden')) return;
+      const items = (e.clipboardData && e.clipboardData.items) ? e.clipboardData.items : [];
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type && items[i].type.indexOf('image/') === 0) {
+          const blob = items[i].getAsFile();
+          if (!blob) continue;
+          e.preventDefault();
+          const reader = new FileReader();
+          reader.onload = (ev) => {
+            const img = new Image();
+            img.onload = () => {
+              STATE.uploadedImageObj = img;
+              switchSigTab('UPLOAD');
+              reprocessUploadedSignature();
+              toast('Đã dán ảnh chữ ký từ Clipboard & tự động tách nền!');
+            };
+            img.src = ev.target.result;
+          };
+          reader.readAsDataURL(blob);
+          break;
+        }
+      }
+    }
+
+    async function submitStudentSignature() {
+      return submitSignModal(false);
+    }
+
+    async function submitSignModal(openNextAfterSave = false) {
+      flushSignaturePadNow('drawCanvas');
+      if (!STATE.finalSignatureDataUrl) {
+        toast('Vui lòng ký trên màn hình hoặc tải/dán ảnh chữ ký trước khi lưu.', 'warn');
+        return;
+      }
+      if (!document.getElementById('chkConfirmInfo').checked) {
+        toast('Vui lòng tích vào ô xác nhận trước khi lưu chữ ký.', 'warn');
+        return;
+      }
+
+      if (STATE.signModalMode === 'STUDENT_VAULT') {
+        try {
+          showLoading('Đang lưu chữ ký mẫu cá nhân để sử dụng về sau...');
+          const res = await runGAS('apiStudentManageSavedSignature', STATE.token, {
+            action: 'SAVE',
+            signatureBase64: STATE.finalSignatureDataUrl
+          });
+          if (STATE.studentProfile) cacheStudentSigLocally(STATE.studentProfile.Cccd, STATE.finalSignatureDataUrl);
+          STATE.studentSavedSig = res.savedSignature || { hasSaved: true, dataUrl: STATE.finalSignatureDataUrl, updatedAt: 'Vừa lưu' };
+          renderStudentSavedSigCard();
+          closeModal('signModal');
+          toast(res.message);
+        } catch (err) {
+          toast(err.message, 'error');
+        } finally {
+          hideLoading();
+        }
+        return;
+      }
+
+      if (STATE.signModalMode === 'ADMIN_STUDENT_VAULT') {
+        const stu = STATE.activeVaultStudent;
+        if (!stu) return;
+        try {
+          showLoading('Đang lưu chữ ký mẫu của sinh viên vào kho lưu trữ...');
+          const res = await runGAS('apiAdminSaveStudentSignatureTemplate', STATE.token, {
+            action: 'SAVE',
+            studentId: stu.StudentId,
+            cccd: stu.Cccd,
+            fullName: stu.FullName,
+            signatureBase64: STATE.finalSignatureDataUrl
+          });
+          cacheStudentSigLocally(stu.Cccd, STATE.finalSignatureDataUrl);
+          if (res.students) {
+            STATE.students = res.students.map(s => Object.assign({}, s, { Cccd: padCccd12Client(s.Cccd) }));
+            renderStudentsTable();
+            renderSingleStudentSelect();
+            renderMultiStudentPicker();
+          } else {
+            await loadStudents();
+          }
+          closeModal('signModal');
+          toast(res.message);
+        } catch (err) {
+          toast(err.message, 'error');
+        } finally {
+          hideLoading();
+        }
+        return;
+      }
+
+      if (!STATE.activeSignReg) return;
+      const saveForFuture = document.getElementById('chkSaveSigForFuture').checked;
+
+      if (STATE.signModalMode === 'ADMIN_PROXY') {
+        const currentRegId = STATE.activeSignReg.RegId;
+        const payload = {
+          regId: currentRegId,
+          signatureBase64: STATE.finalSignatureDataUrl,
+          phone: document.getElementById('adminSignPhone').value.trim(),
+          email: document.getElementById('adminSignEmail').value.trim(),
+          nextStatus: document.getElementById('adminSignNextStatus').value,
+          staffNote: document.getElementById('adminSignNote').value.trim(),
+          sendEmail: document.getElementById('adminSignSendMail').checked,
+          saveForFuture
+        };
+        try {
+          showLoading('Admin đang ký thay hồ sơ Mẫu CT01 & lưu chữ ký...');
+          const res = await runGAS('apiAdminSignOnBehalf', STATE.token, payload);
+          if (saveForFuture) cacheStudentSigLocally(STATE.activeSignReg.Cccd, STATE.finalSignatureDataUrl);
+
+          // Cập nhật tức thì trên bộ nhớ trình duyệt (0ms) thay vì đợi 4 API tải lại
+          const regTarget = STATE.registrations.find(x => x.RegId === currentRegId);
+          if (regTarget) {
+            regTarget.Status = res.status || payload.nextStatus;
+            regTarget.HasSignature = true;
+            regTarget.SignatureDataUrl = res.signatureDataUrl || STATE.finalSignatureDataUrl;
+            regTarget.SignedAt = res.signedAt || regTarget.SignedAt;
+            regTarget.SubmittedAt = res.submittedAt || regTarget.SubmittedAt;
+            if (payload.phone) regTarget.Phone = payload.phone;
+            if (payload.email) regTarget.Email = payload.email;
+            if (res.staffNote !== undefined) regTarget.StaffNote = res.staffNote;
+            if (res.lastMailType) regTarget.LastMailType = res.lastMailType;
+            if (saveForFuture) {
+              regTarget.HasSavedSignature = true;
+              regTarget.SavedSignatureDataUrl = STATE.finalSignatureDataUrl;
+            }
+          }
+          const stuTarget = (STATE.students || []).find(s => s.StudentId === STATE.activeSignReg.StudentId || padCccd12Client(s.Cccd) === padCccd12Client(STATE.activeSignReg.Cccd));
+          if (stuTarget) {
+            if (payload.phone) stuTarget.Phone = payload.phone;
+            if (payload.email) stuTarget.Email = payload.email;
+            if (saveForFuture) {
+              stuTarget.HasSavedSignature = true;
+              stuTarget.SavedSignatureDataUrl = STATE.finalSignatureDataUrl;
+            }
+          }
+          renderReviewStats();
+          renderRegistrationsTable();
+          toast(res.message);
+
+          if (openNextAfterSave) {
+            const nextUnsigned = getFilteredRegistrationsForReview().find(x =>
+              x.RegId !== currentRegId && (!x.HasSignature || ['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(x.Status))
+            );
+            if (nextUnsigned) {
+              openAdminProxySignModal(nextUnsigned.RegId);
+              return;
+            }
+            toast('Đã hoàn tất ký thay toàn bộ hồ sơ chưa ký trong bộ lọc hiện tại!');
+          }
+          closeModal('signModal');
+          loadBatches();
+        } catch (err) {
+          toast(err.message, 'error');
+        } finally {
+          hideLoading();
+        }
+        return;
+      }
+
+      try {
+        showLoading('Đang lưu chữ ký điện tử và gửi hồ sơ...');
+        const signedUrl = STATE.finalSignatureDataUrl;
+        const targetRegId = STATE.activeSignReg.RegId;
+        const res = await runGAS('apiStudentSubmitSignature', STATE.token, targetRegId, signedUrl, saveForFuture);
+        if (saveForFuture) {
+          cacheStudentSigLocally(STATE.activeSignReg.Cccd, signedUrl);
+          STATE.studentSavedSig = { hasSaved: true, dataUrl: signedUrl, updatedAt: res.signedAt || 'Vừa lưu' };
+        }
+        const localReg = STATE.registrations.find(x => x.RegId === targetRegId);
+        if (localReg) {
+          localReg.Status = res.status || 'DA_GUI';
+          localReg.HasSignature = true;
+          localReg.SignatureDataUrl = res.signatureDataUrl || signedUrl;
+          localReg.SignedAt = res.signedAt || new Date().toLocaleString('vi-VN');
+          localReg.SubmittedAt = res.submittedAt || localReg.SignedAt;
+          applyStudentPortalPayload({
+            student: STATE.studentProfile,
+            savedSignature: STATE.studentSavedSig,
+            registrations: STATE.registrations
+          });
+        } else {
+          loadStudentPortal(true);
+        }
+        toast(res.message);
+        closeModal('signModal');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    // =========================================================================
+    // CHỮ KÝ ĐẠI DIỆN BAN QUẢN LÝ TẠI VỊ TRÍ CHỦ HỘ (UPLOAD HOẶC KÝ MÀN HÌNH)
+    // =========================================================================
+    function switchHeadSigMode(mode) {
+      document.getElementById('headModeUploadBtn').className = mode === 'UPLOAD'
+        ? 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-700 text-white'
+        : 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border text-slate-700';
+      document.getElementById('headModeDrawBtn').className = mode === 'DRAW'
+        ? 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-700 text-white'
+        : 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border text-slate-700';
+      document.getElementById('headSigUploadWrap').classList.toggle('hidden', mode !== 'UPLOAD');
+      document.getElementById('headSigDrawWrap').classList.toggle('hidden', mode !== 'DRAW');
+    }
+
+    function clearHeadDrawCanvas() {
+      const c = document.getElementById('headDrawCanvas');
+      c.getContext('2d').clearRect(0, 0, c.width, c.height);
+    }
+
+    function handleHeadSignatureUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onload = () => {
+          STATE.headUploadedImgObj = img;
+          STATE.clearHeadSigFlag = false;
+          reprocessHeadSignature();
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function reprocessHeadSignature() {
+      const threshold = parseInt(document.getElementById('headBgThreshold').value, 10);
+      document.getElementById('headThresholdVal').textContent = threshold;
+      if (!STATE.headUploadedImgObj) return;
+      const inkMode = document.getElementById('headInkMode').value;
+      const dataUrl = processSignatureImage(STATE.headUploadedImgObj, threshold, inkMode);
+      STATE.pendingHeadSigBase64 = dataUrl;
+      renderHeadSigPreview(dataUrl);
+    }
+
+    function clearHeadSignature() {
+      STATE.headUploadedImgObj = null;
+      STATE.pendingHeadSigBase64 = '';
+      STATE.clearHeadSigFlag = true;
+      document.getElementById('headSigFileInput').value = '';
+      clearHeadDrawCanvas();
+      renderHeadSigPreview('');
+    }
+
+    function renderHeadSigPreview(dataUrl) {
+      const img = document.getElementById('headSigPreviewImg');
+      const hint = document.getElementById('headSigEmptyHint');
+      if (dataUrl) {
+        img.src = dataUrl;
+        img.classList.remove('hidden');
+        hint.classList.add('hidden');
+      } else {
+        img.classList.add('hidden');
+        hint.classList.remove('hidden');
+      }
+      updateHeadSigPreviewText();
+    }
+
+    function updateHeadSigPreviewText() {
+      const diaDanh = document.getElementById('cfgDiaDanh').value.trim() || 'Tây Ninh';
+      const ten = document.getElementById('cfgTenChuHo').value.trim();
+      const cv = document.getElementById('cfgChucVuChuHo').value.trim();
+      const yk = document.getElementById('cfgYKienChuHo').value.trim();
+      document.getElementById('headSigPreviewDate').textContent = formatNgayThangNamND30(diaDanh, new Date());
+      document.getElementById('headSigPreviewRole').textContent = cv ? `(${cv})` : '';
+      document.getElementById('headSigPreviewOpinion').textContent = yk || '';
+      document.getElementById('headSigPreviewName').textContent = ten;
+    }
+
+    // =========================================================================
+    // QUẢN LÝ KIỂM TRA, GỬI EMAIL MỜI KÝ 2 Ô & XÁC NHẬN KIỂM TRA XONG / ĐĂNG KÝ XONG
+    // =========================================================================
+    function normalizePublicExecUrlClient(rawUrl) {
+      let u = String(rawUrl || '').trim();
+      if (!u) return '';
+      u = u.replace(/https:\/\/script\.google\.com\/a\/macros\/[^\/]+\/s\//i, 'https://script.google.com/macros/s/');
+      u = u.replace(/https:\/\/script\.google\.com\/a\/[^\/]+\/macros\/s\//i, 'https://script.google.com/macros/s/');
+      return u.split('?')[0].split('#')[0].replace(/\/+$/, '');
+    }
+
+    async function loadMailQuota() {
+      try {
+        const res = await runGAS('apiGetMailQuota', STATE.token);
+        if (res && res.ok) {
+          if (res.remaining >= 0) {
+            document.getElementById('mailQuotaBadge').textContent = `Hạn mức Email hôm nay: còn ${res.remaining} lượt`;
+          }
+          const warnEl = document.getElementById('deployUrlWarningBanner');
+          if (res.urlStatus && res.urlStatus.isDevUrl) {
+            warnEl.innerHTML = '<b>Cảnh báo đường dẫn triển khai:</b> Hệ thống đang nhận diện link đuôi <code>/dev</code> (chỉ dành cho người sửa code nên sẽ bắt sinh viên đăng nhập & đòi quyền Mail). Hãy vào <b>Triển khai &rarr; Tùy chọn triển khai mới</b> (chọn <b>Thực thi: Tôi</b>, <b>Quyền truy cập: Bất kỳ ai</b>) và dán link đuôi <code>/exec</code> vào tab Cấu hình.';
+            warnEl.classList.remove('hidden');
+          } else {
+            warnEl.classList.add('hidden');
+          }
+        }
+      } catch (e) {}
+    }
+
+    async function loadRegistrations(silent = false) {
+      try {
+        if (!silent) showLoading('Đang tải danh sách hồ sơ...');
+        const batchId = document.getElementById('filterRegBatch').value;
+        const status = document.getElementById('filterRegStatus').value;
+        const res = await runGAS('apiGetRegistrations', STATE.token, { batchId, status });
+        STATE.registrations = res.registrations || [];
+        renderReviewStats();
+        renderRegistrationsTable();
+      } catch (err) {
+        if (!silent) toast(err.message, 'error');
+      } finally {
+        if (!silent) hideLoading();
+      }
+    }
+
+    function renderReviewStats() {
+      const list = STATE.registrations;
+      const total = list.length;
+      const choKy = list.filter(r => r.Status === 'CHO_KY' || r.Status === 'THU_HOI').length;
+      const daGui = list.filter(r => r.Status === 'DA_GUI').length;
+      const duHoSo = list.filter(r => r.Status === 'DU_HO_SO').length;
+      const daDangKy = list.filter(r => r.Status === 'DA_DANG_KY').length;
+      const boSung = list.filter(r => r.Status === 'YEU_CAU_BO_SUNG').length;
+
+      document.getElementById('reviewStats').innerHTML = [
+        { label: 'Tổng hồ sơ', val: total, cls: 'border-slate-200 text-slate-900' },
+        { label: 'Chờ SV ký', val: choKy, cls: 'border-amber-200 text-amber-700' },
+        { label: 'Đã ký - Chờ KT', val: daGui, cls: 'border-blue-200 text-blue-700' },
+        { label: 'Đã kiểm tra xong', val: duHoSo, cls: 'border-sky-200 text-sky-700' },
+        { label: 'Đã đăng ký xong', val: daDangKy, cls: 'border-emerald-200 text-emerald-700' },
+        { label: 'Trả lại / Ký lại', val: boSung, cls: 'border-red-200 text-red-700' }
+      ].map(s => `
+        <div class="bg-white rounded-xl border ${s.cls} p-3 shadow-sm">
+          <div class="text-xs text-slate-500">${s.label}</div>
+          <div class="text-xl sm:text-2xl font-bold mt-0.5">${s.val}</div>
+        </div>
+      `).join('');
+    }
+
+    function renderRegistrationsTable() {
+      const q = document.getElementById('filterRegSearch').value.trim().toLowerCase();
+      const filtered = STATE.registrations.filter(r =>
+        !q ||
+        r.FullName.toLowerCase().includes(q) ||
+        r.Cccd.includes(q) ||
+        r.Phone.includes(q) ||
+        (r.Email || '').toLowerCase().includes(q)
+      );
+
+      const tbody = document.getElementById('regTableBody');
+      if (filtered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400">Không có hồ sơ nào phù hợp.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filtered.map(r => {
+        const meta = STATUS_META[r.Status] || { label: r.Status, cls: 'bg-slate-100' };
+        const mailLabel = MAIL_TYPE_LABELS[r.LastMailType] || '';
+        const canSendInvite = r.Status !== 'DU_HO_SO' && r.Status !== 'DA_DANG_KY';
+
+        return `
+          <tr class="hover:bg-slate-50">
+            <td class="p-2.5"><input type="checkbox" class="reg-chk" value="${r.RegId}" /></td>
+            <td class="p-2.5">
+              <div class="font-semibold text-slate-900">${esc(r.FullName)}</div>
+              <div class="text-xs font-mono text-blue-800">${esc(r.Cccd)}</div>
+              <div class="text-[11px] text-slate-400">${esc(r.Dob)} • ${esc(r.Gender)}</div>
+            </td>
+            <td class="p-2.5 text-xs text-slate-600">
+              <div>${r.Email ? `<span class="font-medium text-slate-800">${esc(r.Email)}</span>` : '<span class="text-red-500 italic">Chưa có Email</span>'}</div>
+              <div>SĐT: ${esc(r.Phone || '-')}</div>
+            </td>
+            <td class="p-2.5 text-xs text-slate-600">${esc(r.BatchName)}</td>
+            <td class="p-2.5 text-center">
+              ${r.SignatureDataUrl
+                ? `<img src="${r.SignatureDataUrl}" class="h-10 w-24 mx-auto object-contain checkerboard rounded border" />`
+                : (r.HasSignature
+                    ? `<span class="text-xs text-emerald-700 font-medium">Đã lưu trên Drive</span>`
+                    : (r.HasSavedSignature
+                        ? `<span class="inline-block px-2 py-0.5 rounded-full text-[11px] bg-teal-50 text-teal-800 border border-teal-200 font-semibold" title="Sinh viên đã có chữ ký lưu từ đợt trước">💾 Có chữ ký lưu</span>`
+                        : `<span class="text-xs text-slate-400">Chưa ký</span>`))}
+            </td>
+            <td class="p-2.5">
+              <span class="inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold ${meta.cls}">${meta.label}</span>
+              ${mailLabel ? `<div class="text-[11px] text-indigo-700 mt-1">✉ ${esc(mailLabel)}</div>` : ''}
+              ${r.StaffNote ? `<div class="text-[11px] ${r.Status === 'YEU_CAU_BO_SUNG' ? 'text-red-700' : 'text-violet-700'} mt-0.5 max-w-[190px] truncate" title="${esc(r.StaffNote)}">Ghi chú: ${esc(r.StaffNote)}</div>` : ''}
+            </td>
+            <td class="p-2.5 text-right space-x-1 whitespace-nowrap">
+              <button onclick="openCT01Preview('${r.RegId}')" class="px-2 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded font-medium">Xem CT01</button>
+              ${(STATE.user && STATE.user.role === 'ADMIN' && (!r.HasSignature || ['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(r.Status)) && r.HasSavedSignature)
+                ? `<button onclick="applySavedSigOneReg('${r.RegId}')" class="px-2 py-1 text-xs bg-teal-600 hover:bg-teal-700 text-white rounded font-semibold" title="Gắn ngay chữ ký đã lưu của sinh viên này và duyệt Kiểm tra xong">📥 Dùng CK lưu</button>`
+                : ''}
+              ${(STATE.user && STATE.user.role === 'ADMIN')
+                ? ((!r.HasSignature || ['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(r.Status))
+                    ? `<button onclick="openAdminProxySignModal('${r.RegId}')" class="px-2 py-1 text-xs bg-violet-600 hover:bg-violet-700 text-white rounded font-semibold" title="Admin ký thay hồ sơ Mẫu CT01 cho sinh viên này">✍️ Ký thay</button>`
+                    : `<button onclick="openAdminProxySignModal('${r.RegId}')" class="px-2 py-1 text-xs bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 rounded font-semibold" title="Admin cập nhật / ký thay lại chữ ký Mẫu CT01">✍️ Ký lại</button>`)
+                : ''}
+              ${canSendInvite ? `
+                <button onclick="copyQuickDirectLink('${r.RegId}')" class="px-2 py-1 text-xs bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded font-semibold" title="Sao chép link ký trực tiếp mã hóa (không cần gửi mail)">
+                  Link ký
+                </button>
+                <button onclick="openEmailInviteModal('${r.RegId}')" class="px-2 py-1 text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-800 rounded font-semibold" title="Gửi mail mời ký gồm 2 ô & xem link ký trực tiếp">
+                  Gửi mail ký
+                </button>
+              ` : ''}
+              ${r.HasSignature && r.Status !== 'DU_HO_SO' && r.Status !== 'DA_DANG_KY' ? `
+                <button onclick="verifyOneReg('${r.RegId}', 'DU_HO_SO')" class="px-2 py-1 text-xs bg-sky-600 hover:bg-sky-700 text-white rounded font-medium">Kiểm tra xong</button>
+              ` : ''}
+              ${r.HasSignature && r.Status !== 'DA_DANG_KY' ? `
+                <button onclick="verifyOneReg('${r.RegId}', 'DA_DANG_KY')" class="px-2 py-1 text-xs bg-emerald-600 hover:bg-emerald-700 text-white rounded font-medium">Đăng ký xong</button>
+              ` : ''}
+              ${r.Status !== 'CHO_KY' && r.Status !== 'DA_DANG_KY' ? `
+                <button onclick="openReturnModal('${r.RegId}')" class="px-2 py-1 text-xs bg-amber-100 hover:bg-amber-200 text-amber-900 rounded font-medium">Trả lại</button>
+              ` : ''}
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function toggleAllRegCheckboxes(checked) {
+      document.querySelectorAll('.reg-chk').forEach(c => c.checked = checked);
+    }
+
+    function openEmailInviteModal(regId) {
+      const r = STATE.registrations.find(x => x.RegId === regId);
+      if (!r) return;
+      const baseUrl = normalizePublicExecUrlClient(STATE.config.WEB_APP_URL || window.location.href.split('?')[0]);
+      const sep = baseUrl.includes('?') ? '&' : '?';
+      const loginUrl = `${baseUrl}${sep}mode=login&regId=${encodeURIComponent(r.RegId)}&u=${encodeURIComponent(r.Cccd)}`;
+      const directUrl = r.DirectSignUrl || `${baseUrl}${sep}mode=direct_sign&signToken=DEMO_${encodeURIComponent(r.RegId)}`;
+
+      document.getElementById('emailPreviewBody').innerHTML = `
+        <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
+          <div><b>Người nhận:</b> ${esc(r.FullName)} &lt;${esc(r.Email || 'Chưa có địa chỉ email')}&gt;</div>
+          <div><b>Tiêu đề:</b> [${esc(STATE.config.TEN_DON_VI || 'KTX')}] Mời ký điện tử Tờ khai đăng ký tạm trú (Mẫu CT01) - ${esc(r.FullName)}</div>
+        </div>
+
+        <div class="border border-slate-200 rounded-xl overflow-hidden">
+          <div class="bg-blue-900 text-white px-4 py-3">
+            <div class="text-[11px] uppercase text-blue-200">${esc(STATE.config.TEN_DON_VI || 'Ban Quản lý Ký túc xá')}</div>
+            <div class="font-bold text-sm mt-0.5">MỜI KÝ ĐIỆN TỬ TỜ KHAI ĐĂNG KÝ TẠM TRÚ (MẪU CT01)</div>
+          </div>
+          <div class="p-4 space-y-3 text-xs text-slate-700 leading-relaxed">
+            <p>Thân gửi sinh viên <b>${esc(r.FullName)}</b> (Số ĐDCN: <b>${esc(r.Cccd)}</b>), vui lòng chọn 1 trong 2 ô dưới đây để ký điện tử Mẫu CT01 trên màn hình:</p>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="bg-blue-50 border-2 border-blue-200 rounded-xl p-3.5 text-center space-y-2">
+                <div class="text-[11px] font-bold text-blue-700 uppercase">Ô 1 • Cổng tài khoản</div>
+                <div class="font-bold text-sm text-blue-950">Đăng nhập để ký</div>
+                <p class="text-[11px] text-slate-600">Đăng nhập bằng Số ĐDCN để quản lý toàn bộ hồ sơ, ký gửi hoặc thu hồi.</p>
+                <a href="${esc(loginUrl)}" target="_blank" class="inline-block px-4 py-2 bg-blue-700 text-white rounded-lg font-bold text-xs">Đăng nhập để ký</a>
+              </div>
+              <div class="bg-emerald-50 border-2 border-emerald-300 rounded-xl p-3.5 text-center space-y-2">
+                <div class="text-[11px] font-bold text-emerald-700 uppercase">Ô 2 • Mã hóa HMAC-SHA256</div>
+                <div class="font-bold text-sm text-emerald-950">Ký trực tiếp không cần đăng nhập</div>
+                <p class="text-[11px] text-slate-600">Liên kết mã hóa riêng cho bạn — bấm vào mở ngay màn hình ký điện tử.</p>
+                <button type="button" onclick="testDirectSignInApp('${esc(directUrl)}')" class="inline-block px-4 py-2 bg-emerald-600 text-white rounded-lg font-bold text-xs">
+                  Bấm vào ký trực tiếp
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">Sao chép nhanh liên kết Ký trực tiếp đã mã hóa (gửi Zalo/SMS nếu cần):</label>
+          <div class="flex gap-2">
+            <input id="copyDirectUrlInput" type="text" readonly value="${esc(directUrl)}" class="flex-1 px-3 py-1.5 border rounded-lg text-xs font-mono bg-slate-50" />
+            <button type="button" onclick="copyDirectSignLink()" class="px-3 py-1.5 bg-slate-800 text-white rounded-lg text-xs font-semibold">Sao chép link</button>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('emailPreviewActions').innerHTML = `
+        <button onclick="closeModal('emailPreviewModal')" class="px-4 py-2 text-xs bg-white border rounded-lg">Đóng</button>
+        <button onclick="sendSingleInviteEmailNow('${r.RegId}')" class="px-4 py-2 text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg">
+          Gửi Email ngay cho ${esc(r.FullName)}
+        </button>
+      `;
+      openModal('emailPreviewModal');
+    }
+
+    async function copyQuickDirectLink(regId) {
+      try {
+        const res = await runGAS('apiGenerateDirectSignLink', STATE.token, regId);
+        if (res && res.directSignUrl) {
+          await navigator.clipboard.writeText(res.directSignUrl);
+          if (res.isDevUrl) {
+            toast('Đã chép link nhưng đang là đuôi /dev! Hãy Deploy bản mới (/exec) để sinh viên không bị hỏi quyền Mail.', 'warn');
+          } else {
+            toast('Đã sao chép liên kết Ký trực tiếp mã hóa (không cần đăng nhập)!');
+          }
+        }
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }
+
+    function copyDirectSignLink() {
+      const inp = document.getElementById('copyDirectUrlInput');
+      inp.select();
+      navigator.clipboard.writeText(inp.value).then(() => toast('Đã sao chép liên kết ký trực tiếp mã hóa!'));
+    }
+
+    function testDirectSignInApp(url) {
+      closeModal('emailPreviewModal');
+      try {
+        const u = new URL(url, window.location.origin);
+        const st = u.searchParams.get('signToken');
+        if (st) {
+          openDirectSignPortalByToken(st);
+          return;
+        }
+      } catch (e) {}
+      window.open(url, '_blank');
+    }
+
+    async function sendSingleInviteEmailNow(regId) {
+      try {
+        showLoading('Đang gửi email mời ký điện tử (2 ô lựa chọn)...');
+        const res = await runGAS('apiSendInviteEmails', STATE.token, { regIds: [regId], onlyUnsigned: false });
+        toast(res.message);
+        closeModal('emailPreviewModal');
+        loadRegistrations();
+        loadMailQuota();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function sendInviteMailSelected() {
+      const ids = Array.from(document.querySelectorAll('.reg-chk:checked')).map(c => c.value);
+      if (ids.length === 0) {
+        toast('Vui lòng tick chọn ít nhất 1 sinh viên để gửi email mời ký.', 'warn');
+        return;
+      }
+      if (!(await appConfirm(`Gửi email mời ký điện tử Mẫu CT01 (gồm 2 ô: Đăng nhập để ký & Ký trực tiếp mã hóa) cho ${ids.length} sinh viên đã chọn?`))) return;
+      try {
+        showLoading('Đang gửi email mời ký điện tử hàng loạt...');
+        const res = await runGAS('apiSendInviteEmails', STATE.token, { regIds: ids, onlyUnsigned: false });
+        toast(res.message);
+        loadRegistrations();
+        loadMailQuota();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function sendInviteMailForBatch(batchId, batchName) {
+      if (!(await appConfirm(`Gửi email mời ký điện tử cho tất cả sinh viên chưa ký trong đợt "${batchName}"?`))) return;
+      try {
+        showLoading('Đang gửi email mời ký cho cả đợt hồ sơ...');
+        const res = await runGAS('apiSendInviteEmails', STATE.token, { batchId, onlyUnsigned: true });
+        toast(res.message);
+        loadBatches();
+        loadMailQuota();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function verifyOneReg(regId, decision) {
+      const label = decision === 'DA_DANG_KY' ? 'ĐĂNG KÝ XONG' : 'KIỂM TRA XONG (Đủ hồ sơ)';
+      try {
+        showLoading(`Đang cập nhật "${label}" & gửi email báo sinh viên...`);
+        const res = await runGAS('apiVerifyRegistration', STATE.token, { regId, decision, staffNote: '' });
+        toast(res.message);
+        loadRegistrations();
+        loadMailQuota();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    function openReturnModal(regId) {
+      const r = STATE.registrations.find(x => x.RegId === regId);
+      if (!r) return;
+      document.getElementById('returnRegId').value = regId;
+      document.getElementById('returnStudentInfo').innerHTML = `<b>Sinh viên:</b> ${esc(r.FullName)} — <b>CCCD:</b> ${esc(r.Cccd)} — <b>Email:</b> ${esc(r.Email || 'Chưa có')}`;
+      document.getElementById('returnReasonInput').value = r.StaffNote || '';
+      openModal('returnModal');
+    }
+
+    function setReturnPreset(text) {
+      document.getElementById('returnReasonInput').value = text;
+    }
+
+    async function submitReturnRegistration() {
+      const regId = document.getElementById('returnRegId').value;
+      const staffNote = document.getElementById('returnReasonInput').value.trim();
+      if (!staffNote) {
+        toast('Vui lòng nhập lý do cần bổ sung / ký lại.', 'warn');
+        return;
+      }
+      try {
+        showLoading('Đang trả hồ sơ & gửi email kèm link ký lại...');
+        const res = await runGAS('apiVerifyRegistration', STATE.token, {
+          regId,
+          decision: 'YEU_CAU_BO_SUNG',
+          staffNote
+        });
+        toast(res.message);
+        closeModal('returnModal');
+        loadRegistrations();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function applySavedSigOneReg(regId) {
+      try {
+        showLoading('Đang áp dụng chữ ký đã lưu của sinh viên...');
+        const res = await runGAS('apiApplySavedSignaturesToRegistrations', STATE.token, {
+          regIds: [regId],
+          nextStatus: 'DU_HO_SO',
+          sendEmail: false
+        });
+        toast(res.message);
+        loadRegistrations();
+        loadBatches();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function batchApplySavedSignaturesSelected() {
+      const ids = Array.from(document.querySelectorAll('.reg-chk:checked')).map(c => c.value);
+      if (ids.length === 0) {
+        toast('Vui lòng tick chọn ít nhất 1 hồ sơ để áp dụng chữ ký đã lưu.', 'warn');
+        return;
+      }
+      if (!(await appConfirm(`Áp dụng chữ ký đã lưu trong kho cho ${ids.length} hồ sơ đã chọn và chuyển sang trạng thái "Đã kiểm tra xong (Đủ hồ sơ)"?`))) return;
+      try {
+        showLoading('Đang áp dụng chữ ký lưu sẵn hàng loạt...');
+        const res = await runGAS('apiApplySavedSignaturesToRegistrations', STATE.token, {
+          regIds: ids,
+          nextStatus: 'DU_HO_SO',
+          sendEmail: false
+        });
+        toast(res.message);
+        loadRegistrations();
+        loadBatches();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function batchVerifySelected(decision) {
+      const ids = Array.from(document.querySelectorAll('.reg-chk:checked')).map(c => c.value);
+      if (ids.length === 0) {
+        toast('Vui lòng tick chọn ít nhất 1 hồ sơ.', 'warn');
+        return;
+      }
+      const label = decision === 'DA_DANG_KY' ? 'ĐĂNG KÝ XONG' : 'KIỂM TRA XONG (Đủ hồ sơ)';
+      if (!(await appConfirm(`Xác nhận chuyển ${ids.length} hồ sơ đã chọn sang trạng thái "${label}" và tự động gửi email báo cho sinh viên?`))) return;
+      try {
+        showLoading(`Đang cập nhật hàng loạt "${label}" & gửi email...`);
+        const res = await runGAS('apiBatchVerifyRegistrations', STATE.token, ids, decision, '');
+        toast(res.message);
+        loadRegistrations();
+        loadMailQuota();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function markEntireBatchRegistered(batchId, batchName) {
+      if (!(await appConfirm(`Xác nhận toàn bộ hồ sơ hợp lệ trong đợt "${batchName}" đã ĐĂNG KÝ XONG và gửi email thông báo cho sinh viên?`))) return;
+      try {
+        showLoading('Đang xác nhận Đăng ký xong & gửi email hàng loạt...');
+        const res = await runGAS('apiMarkBatchRegistered', STATE.token, batchId);
+        toast(res.message);
+        loadBatches();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    // =========================================================================
+    // XEM TRƯỚC & IN MẪU CT01 ĐÚNG THỂ THỨC PHỤ LỤC I NGHỊ ĐỊNH 30/2020/NĐ-CP
+    // =========================================================================
+    function renderCccdBoxesHtml(cccdStr) {
+      const clean = String(cccdStr || '').replace(/[^0-9]/g, '');
+      let html = '<span class="cccd-grid">';
+      for (let i = 0; i < 12; i++) {
+        html += `<span class="cccd-cell">${clean[i] || '&nbsp;'}</span>`;
+      }
+      html += '</span>';
+      return html;
+    }
+
+    async function openCT01Preview(regId) {
+      const r = STATE.registrations.find(x => x.RegId === regId);
+      if (!r) return;
+      let sigUrl = r.SignatureDataUrl || '';
+      if (!sigUrl && r.HasSignature) {
+        try {
+          showLoading('Đang tải ảnh chữ ký...');
+          const sigRes = await runGAS('apiGetSignatureImage', STATE.token, regId);
+          if (sigRes && sigRes.ok) sigUrl = sigRes.dataUrl;
+        } catch (e) {} finally { hideLoading(); }
+      }
+      renderCT01ModalWithData(r, sigUrl, false);
+    }
+
+    /**
+     * In trực tiếp Tờ khai CT01 trong khung iframe độc lập khổ A4 chuẩn Nghị định 30/2020/NĐ-CP
+     * (Loại bỏ hoàn toàn thanh cuộn và giao diện nền của Google Apps Script gây tràn sang 2 trang giấy).
+     */
+    function printCT01SinglePage() {
+      const area = document.getElementById('ct01PrintableArea');
+      if (!area) return;
+      const frame = document.getElementById('cleanPrintIframe');
+      if (!frame || !frame.contentWindow) {
+        window.print();
+        return;
+      }
+
+      const printHtml = `<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>To_Khai_CT01_Nghi_Dinh_30</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 0mm;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      width: 210mm;
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      color: #000000;
+      font-family: 'Times New Roman', Times, serif;
+      font-size: 13pt;
+      line-height: 1.5;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .sheet {
+      width: 210mm;
+      /* Lề chuẩn Phụ lục I Nghị định 30/2020/NĐ-CP: Trên 20mm, Phải 15mm, Dưới 20mm, Trái 30mm */
+      padding: 20mm 15mm 20mm 30mm;
+      page-break-inside: avoid;
+      break-inside: avoid;
+      page-break-after: avoid;
+      break-after: avoid;
+      overflow: visible;
+    }
+    .text-center { text-align: center; }
+    .text-left { text-align: left; }
+    .italic { font-style: italic; }
+    .font-bold, b, strong { font-weight: bold; }
+    .uppercase { text-transform: uppercase; }
+    .whitespace-nowrap { white-space: nowrap; }
+    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mb-3 { margin-bottom: 8px; }
+    .mt-3 { margin-top: 10px; }
+    .pt-1 { padding-top: 3px; }
+    .px-1 { padding-left: 3px; padding-right: 3px; }
+    .px-0\.5 { padding-left: 2px; padding-right: 2px; }
+    .p-1 { padding: 3px 4px; }
+    .py-0\.5 { padding-top: 1.5px; padding-bottom: 1.5px; }
+    .space-y-1 > * + * { margin-top: 4px; }
+    .grid { display: grid; }
+    .grid-cols-12 { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+    .col-span-8 { grid-column: span 8 / span 8; }
+    .col-span-6 { grid-column: span 6 / span 6; }
+    .col-span-4 { grid-column: span 4 / span 4; }
+    .items-baseline { align-items: baseline; }
+    .flex { display: flex; }
+    .flex-wrap { flex-wrap: wrap; }
+    .items-center { align-items: center; }
+    .justify-between { justify-content: space-between; }
+    .gap-2 { gap: 8px; }
+    .overflow-hidden { overflow: hidden; }
+    .w-full { width: 100%; }
+    .w-8 { width: 28px; }
+    .border-collapse { border-collapse: collapse; }
+    .border { border-width: 1px; border-style: solid; }
+    .border-black { border-color: #000000; }
+    .align-top { vertical-align: top; }
+    .print\:hidden { display: none !important; }
+    .nd30-quoc-hieu { font-size: 12pt; font-weight: bold; text-transform: uppercase; text-align: center; line-height: 1.5; }
+    .nd30-tieu-ngu-wrap { text-align: center; line-height: 1.5; margin-top: 0; }
+    .nd30-tieu-ngu { display: inline-block; font-size: 13pt; font-weight: bold; line-height: 1.12; border-bottom: 0.75pt solid #000000; padding-bottom: 2px; }
+    .nd30-ten-loai { font-size: 14pt; font-weight: bold; text-transform: uppercase; text-align: center; margin-top: 4px; margin-bottom: 0; line-height: 1.5; }
+    .cccd-grid { display: inline-flex; border: 1px solid #000; vertical-align: middle; }
+    .cccd-cell { width: 21px; height: 22px; line-height: 20px; text-align: center; border-right: 1px solid #000; font-weight: bold; font-size: 12pt; }
+    .cccd-cell:last-child { border-right: none; }
+    .ct01-head-sig-wrap { width: 100%; margin-top: 10px; display: flex; align-items: flex-start; justify-content: center; overflow: visible; }
+    .ct01-head-sig-wrap img { max-width: 215px; max-height: 98px; width: auto; height: auto; object-fit: contain; display: block; transform: translateX(-18mm); }
+    .ct01-stu-sig-wrap { width: 100%; margin-top: 6px; display: flex; align-items: flex-start; justify-content: center; overflow: visible; }
+    .ct01-stu-sig-wrap img { max-width: 132px; max-height: 58px; width: auto; height: auto; object-fit: contain; display: block; }
+    sup { font-size: 72%; line-height: 0; vertical-align: super; }
+  </style>
+</head>
+<body>
+  <div class="sheet">${area.innerHTML}</div>
+</body>
+</html>`;
+
+      const doc = frame.contentWindow.document;
+      doc.open();
+      doc.write(printHtml);
+      doc.close();
+
+      setTimeout(() => {
+        frame.contentWindow.focus();
+        frame.contentWindow.print();
+      }, 220);
+    }
+
+    function renderCT01ModalWithData(r, stuSigUrl, isDirectMode) {
+      const cfg = STATE.config || {};
+      const dateText = formatNgayThangNamND30(cfg.DIA_DANH || 'Tây Ninh', new Date());
+      const mauHeader = cfg.MAU_VAN_BAN_HEADER || 'Mẫu CT01 ban hành kèm theo Thông tư số 116/2026/TT-BCA ngày 29 tháng 6 năm 2026 của Bộ trưởng Bộ Công an';
+      const isStaffOrAdminViewer = !isDirectMode && STATE.user && (STATE.user.role === 'ADMIN' || STATE.user.role === 'STAFF');
+      const tenChuHo = cfg.TEN_CHU_HO || '';
+      const cccdChuHo = cfg.SO_DDCN_CHU_HO || '';
+      // Chỉ hiển thị ảnh chữ ký & con dấu Chủ hộ cho Admin / Chuyên viên; ẩn hoàn toàn với Sinh viên để chống sao chép
+      const headSigUrl = isStaffOrAdminViewer ? (cfg.CHU_KY_CHU_HO_DATA_URL || '') : '';
+
+      document.getElementById('ct01PrintableArea').innerHTML = `
+        <div class="text-center italic" style="font-size:9.5pt;margin-bottom:4px;line-height:1.5;">${esc(mauHeader)}</div>
+        <div class="nd30-quoc-hieu">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
+        <div class="nd30-tieu-ngu-wrap" style="margin-bottom:4px;">
+          <span class="nd30-tieu-ngu">Độc lập - Tự do - Hạnh phúc</span>
+        </div>
+
+        <div class="nd30-ten-loai" style="margin-top:4px;margin-bottom:0;line-height:1.5;">TỜ KHAI THAY ĐỔI THÔNG TIN CƯ TRÚ</div>
+        <div class="text-center" style="margin-bottom:4px;line-height:1.5;">
+          Kính gửi<sup>(1)</sup>: <b>${esc(cfg.CO_QUAN_CONG_AN || 'Công An Phường Khánh Hậu')}</b>
+        </div>
+
+        <div style="line-height:1.5;">
+          <div>1. Họ, chữ đệm và tên khai sinh: <b class="uppercase">${esc(r.FullName)}</b></div>
+          <div class="grid grid-cols-12 items-baseline">
+            <div class="col-span-8">2. Ngày, tháng, năm sinh: <b>${esc(r.Dob)}</b></div>
+            <div class="col-span-4">3. Giới tính: <b>${esc(r.Gender)}</b></div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 py-0.5">
+            <span>4. Số định danh cá nhân:</span> ${renderCccdBoxesHtml(r.Cccd)}
+          </div>
+          <div class="grid grid-cols-12 items-baseline">
+            <div class="col-span-6 whitespace-nowrap">5. Số điện thoại liên hệ: <b>${esc(r.Phone || '....................')}</b></div>
+            <div class="col-span-6 truncate">6. Email: ${esc(r.Email || '..............................')}</div>
+          </div>
+          <div class="flex items-baseline justify-between whitespace-nowrap overflow-hidden">
+            <span>7. Họ, chữ đệm và tên chủ hộ<sup>(2)</sup>: .................</span>
+            <span>8. Mối quan hệ với chủ hộ: ..............</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 py-0.5">
+            <span>9. Số định danh cá nhân của chủ hộ:</span> ${renderCccdBoxesHtml(cccdChuHo)}
+          </div>
+          <div style="text-align:justify;">
+            10. Nội dung đề nghị<sup>(3)</sup>: ${esc(cfg.NOI_DUNG_DE_NGHI || '')}
+          </div>
+          <div>11. Những thành viên trong hộ gia đình cùng thay đổi:</div>
+
+          <table class="w-full border-collapse border border-black text-center" style="font-size:10.5pt;">
+            <thead>
+              <tr>
+                <th class="border border-black p-1 w-8">TT</th>
+                <th class="border border-black p-1">Họ, chữ đệm và tên</th>
+                <th class="border border-black p-1">Ngày, tháng, năm sinh</th>
+                <th class="border border-black p-1">Giới tính</th>
+                <th class="border border-black p-1">Số định danh cá nhân</th>
+                <th class="border border-black p-1">Mối quan hệ với chủ hộ</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${[1, 2, 3, 4].map(n => `
+                <tr style="height:20px;">
+                  <td class="border border-black px-1">${n}</td>
+                  <td class="border border-black"></td>
+                  <td class="border border-black"></td>
+                  <td class="border border-black"></td>
+                  <td class="border border-black"></td>
+                  <td class="border border-black"></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Khối chữ ký 2 hàng x 4 cột: nâng chữ ký người khai & chủ hộ lên 1cm, chữ ký chủ hộ qua trái thêm 1cm và tăng x1.25 -->
+        <table class="w-full mt-3 text-center border-collapse" style="table-layout:fixed;">
+          <colgroup>
+            <col style="width:30%;" />
+            <col style="width:20%;" />
+            <col style="width:20%;" />
+            <col style="width:30%;" />
+          </colgroup>
+          <tr class="align-top" style="height:106px;">
+            <td class="px-0.5" style="overflow:visible;">
+              <div class="italic whitespace-nowrap" style="font-size:7.5pt;">${esc(dateText)}</div>
+              <div class="font-bold" style="font-size:9.5pt;">Ý KIẾN CỦA CHỦ HỘ</div>
+              <div class="ct01-head-sig-wrap" oncontextmenu="return false;">
+                ${headSigUrl
+                  ? `<img src="${headSigUrl}" draggable="false" style="user-select:none;-webkit-user-drag:none;" alt="Con dấu & chữ ký" />`
+                  : (isStaffOrAdminViewer
+                      ? `<span class="text-[10px] text-slate-400 italic print:hidden mt-3">(Chưa cài chữ ký)</span>`
+                      : `<span class="text-[10px] text-slate-400 italic print:hidden mt-3">(BQL ký khi xuất hồ sơ)</span>`)}
+              </div>
+            </td>
+            <td class="px-0.5">
+              <div class="italic whitespace-nowrap" style="font-size:7pt;">..., ngày ... tháng ... năm ...</div>
+              <div class="font-bold" style="font-size:8.5pt;">Ý KIẾN CỦA CHỦ SỞ HỮU CHỖ Ở HỢP PHÁP<sup>(5)</sup></div>
+              <div class="italic" style="font-size:8pt;">(Ký, ghi rõ họ tên)</div>
+            </td>
+            <td class="px-0.5">
+              <div class="italic whitespace-nowrap" style="font-size:7pt;">..., ngày ... tháng ... năm ...</div>
+              <div class="font-bold" style="font-size:8.5pt;">Ý KIẾN CỦA CHA HOẶC MẸ HOẶC NGƯỜI GIÁM HỘ<sup>(6)</sup></div>
+              <div class="italic" style="font-size:8pt;">(Ký, ghi rõ họ tên)</div>
+            </td>
+            <td class="px-0.5">
+              <div class="italic whitespace-nowrap" style="font-size:7.5pt;">${esc(dateText)}</div>
+              <div class="font-bold" style="font-size:9.5pt;">NGƯỜI KÊ KHAI<sup>(7)</sup></div>
+              <div class="italic" style="font-size:8pt;">(Ký, ghi rõ họ tên)</div>
+              <div class="ct01-stu-sig-wrap">
+                ${stuSigUrl ? `<img src="${stuSigUrl}" alt="Chữ ký SV" />` : `<span class="text-[10px] text-slate-400 italic print:hidden mt-3">(Chưa có chữ ký SV)</span>`}
+              </div>
+            </td>
+          </tr>
+          <tr class="align-top">
+            <td class="font-bold px-1 pt-1" style="font-size:10.5pt;">${esc(tenChuHo)}</td>
+            <td class="text-left px-1 pt-1" style="font-size:8pt;"><div>Họ và tên: ...............</div><div>Số ĐDCN: ................</div></td>
+            <td class="text-left px-1 pt-1" style="font-size:8pt;"><div>Họ và tên: ...............</div><div>Số ĐDCN: ................</div></td>
+            <td class="font-bold px-1 pt-1" style="font-size:10.5pt;">${esc(r.FullName)}</td>
+          </tr>
+        </table>
+      `;
+
+      const act = document.getElementById('previewModalActions');
+      const isStaffOrAdmin = !isDirectMode && STATE.user && STATE.user.role !== 'STUDENT';
+      const isAdminViewer = !isDirectMode && STATE.user && STATE.user.role === 'ADMIN';
+      act.innerHTML = `
+        ${isAdminViewer
+          ? `<button onclick="closeModal('previewModal'); openAdminProxySignModal('${r.RegId}')" class="px-3.5 py-2 text-xs bg-violet-600 hover:bg-violet-700 text-white rounded-lg font-semibold">✍️ ${r.HasSignature ? 'Admin Ký lại CT01' : 'Admin Ký thay CT01'}</button>` : ''}
+        ${(isStaffOrAdmin && r.HasSignature && r.Status !== 'DU_HO_SO' && r.Status !== 'DA_DANG_KY')
+          ? `<button onclick="closeModal('previewModal'); verifyOneReg('${r.RegId}', 'DU_HO_SO')" class="px-3.5 py-2 text-xs bg-sky-600 text-white rounded-lg font-semibold">Tích Kiểm tra xong</button>` : ''}
+        ${(isStaffOrAdmin && r.HasSignature && r.Status !== 'DA_DANG_KY')
+          ? `<button onclick="closeModal('previewModal'); verifyOneReg('${r.RegId}', 'DA_DANG_KY')" class="px-3.5 py-2 text-xs bg-emerald-600 text-white rounded-lg font-semibold">Xác nhận Đăng ký xong</button>` : ''}
+        <button onclick="closeModal('previewModal')" class="px-4 py-2 text-xs bg-slate-100 hover:bg-slate-200 rounded-lg font-medium">Đóng</button>
+      `;
+      openModal('previewModal');
+    }
+
+    // =========================================================================
+    // TẠO ĐỢT HỒ SƠ & XUẤT WORD/PDF CHUẨN NGHỊ ĐỊNH 30
+    // =========================================================================
+    function switchCreateMode(mode) {
+      document.querySelectorAll('.create-mode-panel').forEach(p => p.classList.add('hidden'));
+      document.querySelectorAll('.create-mode-btn').forEach(b => {
+        b.className = 'create-mode-btn px-4 py-2 rounded-lg text-sm font-medium bg-slate-100 text-slate-700';
+      });
+      document.getElementById('createMode-' + mode).classList.remove('hidden');
+      document.getElementById('modeBtn-' + mode).className = 'create-mode-btn px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 text-white';
+    }
+
+    function renderSingleStudentSelect() {
+      const q = document.getElementById('singleStuSearch').value.trim().toLowerCase();
+      const list = STATE.students.filter(s =>
+        !q || s.FullName.toLowerCase().includes(q) || s.Cccd.includes(q) || (s.Email || '').toLowerCase().includes(q)
+      );
+      document.getElementById('singleStuSelect').innerHTML = list.map(s =>
+        `<option value="${s.StudentId}">${esc(s.FullName)} — CCCD: ${esc(s.Cccd)}${s.HasSavedSignature ? ' [💾 Đã lưu chữ ký]' : ''} — ${esc(s.Email || 'Chưa có email')}</option>`
+      ).join('');
+    }
+
+    function renderMultiStudentPicker() {
+      const q = document.getElementById('multiStuSearch').value.trim().toLowerCase();
+      const list = STATE.students.filter(s =>
+        !q || s.FullName.toLowerCase().includes(q) || s.Cccd.includes(q) || (s.Room || '').toLowerCase().includes(q)
+      );
+      document.getElementById('multiStuTableBody').innerHTML = list.map(s => `
+        <tr class="hover:bg-slate-50">
+          <td class="p-2"><input type="checkbox" class="pick-stu-chk" value="${s.StudentId}" ${STATE.selectedStudentIds.has(s.StudentId) ? 'checked' : ''} onchange="togglePickStudent('${s.StudentId}', this.checked)" /></td>
+          <td class="p-2 font-medium">${esc(s.FullName)} ${s.HasSavedSignature ? `<span class="ml-1 px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 text-[10px] font-semibold">💾 Đã lưu CK</span>` : ''}</td>
+          <td class="p-2">${esc(s.Dob)}</td>
+          <td class="p-2 font-mono">${esc(s.Cccd)}</td>
+          <td class="p-2">${esc(s.Email || '-')}</td>
+          <td class="p-2">${esc(s.Room || '-')}</td>
+        </tr>
+      `).join('');
+      document.getElementById('multiSelectedCount').textContent = 'Đã chọn: ' + STATE.selectedStudentIds.size;
+    }
+
+    function togglePickStudent(id, checked) {
+      if (checked) STATE.selectedStudentIds.add(id);
+      else STATE.selectedStudentIds.delete(id);
+      document.getElementById('multiSelectedCount').textContent = 'Đã chọn: ' + STATE.selectedStudentIds.size;
+    }
+
+    function toggleAllPickStudents(checked) {
+      document.querySelectorAll('.pick-stu-chk').forEach(c => {
+        c.checked = checked;
+        if (checked) STATE.selectedStudentIds.add(c.value);
+        else STATE.selectedStudentIds.delete(c.value);
+      });
+      document.getElementById('multiSelectedCount').textContent = 'Đã chọn: ' + STATE.selectedStudentIds.size;
+    }
+
+    function parseExcelFile(file, callback) {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        try {
+          const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
+          const ws = wb.Sheets[wb.SheetNames[0]];
+          const raw = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false });
+          const mapped = raw.map(row => {
+            const get = (...keys) => {
+              for (const k of Object.keys(row)) {
+                const nk = k.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').trim();
+                for (const target of keys) {
+                  if (nk.includes(target)) return String(row[k] || '').trim();
+                }
+              }
+              return '';
+            };
+            return {
+              FullName: get('ho va ten', 'ho ten', 'fullname', 'ten sinh vien', 'ho, chu dem'),
+              Dob: get('ngay sinh', 'dob', 'ngay, thang'),
+              Gender: get('gioi tinh', 'gender'),
+              Cccd: padCccd12Client(get('dinh danh', 'cccd', 'cmnd', 'so ddcn')),
+              Phone: get('dien thoai', 'sdt', 'phone'),
+              Email: get('email', 'mail'),
+              Room: get('phong', 'room'),
+              Note: get('ghi chu', 'note')
+            };
+          }).filter(r => r.FullName || r.Cccd);
+          callback(mapped);
+        } catch (err) {
+          toast('Không đọc được file Excel: ' + err.message, 'error');
+        }
+      };
+      reader.readAsArrayBuffer(file);
+    }
+
+    function handleBatchExcelFile(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      parseExcelFile(file, (rows) => {
+        STATE.batchExcelRows = rows;
+        document.getElementById('btnCreateFromExcel').disabled = rows.length === 0;
+        const wrap = document.getElementById('batchExcelPreviewWrap');
+        wrap.classList.toggle('hidden', rows.length === 0);
+        document.getElementById('batchExcelPreviewBody').innerHTML = rows.map((r, i) => `
+          <tr>
+            <td class="p-2">${i + 1}</td><td class="p-2 font-medium">${esc(r.FullName)}</td>
+            <td class="p-2">${esc(r.Dob)}</td><td class="p-2 font-mono">${esc(r.Cccd)}</td>
+            <td class="p-2">${esc(r.Phone)}</td><td class="p-2">${esc(r.Email)}</td>
+          </tr>
+        `).join('');
+        toast(`Đã đọc ${rows.length} sinh viên từ file Excel.`);
+      });
+    }
+
+    async function submitCreateBatch(mode) {
+      const batchName = document.getElementById('newBatchName').value.trim();
+      const note = document.getElementById('newBatchNote').value.trim();
+      const sendInviteEmail = document.getElementById('chkAutoInviteOnCreate').checked;
+      const autoApplySavedSignature = document.getElementById('chkAutoApplySavedSigOnCreate').checked;
+      const savedSigTargetStatus = document.getElementById('selSavedSigCreateStatus').value;
+      const payload = { mode, batchName, note, sendInviteEmail, autoApplySavedSignature, savedSigTargetStatus };
+
+      if (mode === 'SINGLE') {
+        const id = document.getElementById('singleStuSelect').value;
+        if (!id) { toast('Vui lòng chọn 1 sinh viên.', 'warn'); return; }
+        payload.studentIds = [id];
+      } else if (mode === 'SELECTED') {
+        const ids = Array.from(STATE.selectedStudentIds);
+        if (ids.length === 0) { toast('Vui lòng tick chọn ít nhất 1 sinh viên.', 'warn'); return; }
+        payload.studentIds = ids;
+      } else if (mode === 'EXCEL') {
+        if (STATE.batchExcelRows.length === 0) { toast('Vui lòng chọn file Excel hợp lệ.', 'warn'); return; }
+        payload.excelRows = STATE.batchExcelRows;
+      }
+
+      const estCount = mode === 'SINGLE' ? 1 : (mode === 'SELECTED' ? payload.studentIds.length : payload.excelRows.length);
+      if (sendInviteEmail && estCount > 2) {
+        payload.deferInviteEmails = true;
+      }
+
+      try {
+        showLoading(payload.deferInviteEmails ? 'Đang khởi tạo nhanh đợt hồ sơ...' : 'Đang khởi tạo đợt hồ sơ & gửi email mời ký...');
+        const res = await runGAS('apiCreateBatch', STATE.token, payload);
+        toast(res.message);
+        document.getElementById('newBatchName').value = '';
+        document.getElementById('newBatchNote').value = '';
+        STATE.selectedStudentIds.clear();
+        STATE.batchExcelRows = [];
+        document.getElementById('batchExcelInput').value = '';
+        document.getElementById('batchExcelPreviewWrap').classList.add('hidden');
+        document.getElementById('btnCreateFromExcel').disabled = true;
+        renderMultiStudentPicker();
+
+        if (Array.isArray(res.batches)) {
+          applyBatchesToUI(res.batches);
+        } else {
+          loadBatches();
+        }
+        if (mode === 'EXCEL') loadStudents();
+        hideLoading();
+
+        // Gửi email mời ký ngầm theo từng lô 15 sinh viên để giao diện mở khóa ngay lập tức
+        if (Array.isArray(res.pendingInviteRegIds) && res.pendingInviteRegIds.length > 0) {
+          sendPendingInvitesInBackgroundChunks(res.pendingInviteRegIds, res.batchName || batchName || 'đợt mới');
+        }
+      } catch (err) {
+        hideLoading();
+        toast(err.message, 'error');
+      }
+    }
+
+    async function sendPendingInvitesInBackgroundChunks(regIds, batchLabel) {
+      const chunkSize = 15;
+      let totalSent = 0;
+      for (let i = 0; i < regIds.length; i += chunkSize) {
+        const chunk = regIds.slice(i, i + chunkSize);
+        try {
+          const mRes = await runGAS('apiSendInviteEmails', STATE.token, { regIds: chunk, onlyUnsigned: true });
+          totalSent += (mRes && typeof mRes.sentCount === 'number') ? mRes.sentCount : chunk.length;
+        } catch (err) {
+          toast(`Lỗi gửi một phần email mời ký: ${err.message}`, 'warn');
+          break;
+        }
+      }
+      if (totalSent > 0) {
+        toast(`✉ Đã gửi xong ${totalSent} email mời ký điện tử cho "${batchLabel}"!`);
+        loadMailQuota();
+      }
+    }
+
+    async function loadBatches() {
+      try {
+        const res = await runGAS('apiGetBatches', STATE.token);
+        applyBatchesToUI(res.batches || []);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }
+
+    function renderBatchesList() {
+      const el = document.getElementById('batchesList');
+      if (STATE.batches.length === 0) {
+        el.innerHTML = `<div class="text-center text-slate-400 py-8 text-sm">Chưa có đợt hồ sơ nào được tạo.</div>`;
+        return;
+      }
+      const isAdmin = STATE.user.role === 'ADMIN';
+      el.innerHTML = STATE.batches.map(b => `
+        <div class="border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-50/60">
+          <div class="space-y-1">
+            <div class="font-bold text-slate-900">${esc(b.BatchName)}</div>
+            <div class="text-xs text-slate-500">Mã đợt: ${esc(b.BatchId)} • Tạo bởi: ${esc(b.CreatedBy)} • ${esc(b.CreatedAt)}</div>
+            <div class="flex flex-wrap gap-1.5 text-xs pt-1">
+              <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">Tổng: ${b.Stats.total}</span>
+              <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-medium">Chờ ký: ${b.Stats.choKy + b.Stats.thuHoi}</span>
+              <span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-medium">Đã gửi: ${b.Stats.daGui}</span>
+              <span class="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-medium">Kiểm tra xong: ${b.Stats.duHoSo}</span>
+              <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-medium">Đăng ký xong: ${b.Stats.daDangKy || 0}</span>
+              <span class="px-2 py-0.5 rounded bg-red-100 text-red-700 font-medium">Trả lại: ${b.Stats.boSung}</span>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="sendInviteMailForBatch('${b.BatchId}', '${esc(b.BatchName)}')" class="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 rounded-lg text-xs font-semibold">
+              Gửi mail mời ký (SV chưa ký)
+            </button>
+            <button onclick="markEntireBatchRegistered('${b.BatchId}', '${esc(b.BatchName)}')" class="px-3 py-1.5 bg-teal-50 hover:bg-teal-100 text-teal-800 rounded-lg text-xs font-semibold">
+              Xác nhận cả đợt Đăng ký xong
+            </button>
+            ${b.WordUrl ? `<a href="${esc(b.WordUrl)}" target="_blank" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold">Tải Word tổng (.docx)</a>` : ''}
+            ${b.PdfZipUrl ? `<a href="${esc(b.PdfZipUrl)}" target="_blank" class="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-semibold">Tải ZIP PDF</a>` : ''}
+            ${b.PdfFolderUrl ? `<a href="${esc(b.PdfFolderUrl)}" target="_blank" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium">Thư mục PDF</a>` : ''}
+            ${isAdmin ? `
+              <button onclick="openExportModal('${b.BatchId}', '${esc(b.BatchName)}')" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold">
+                ${b.WordUrl ? 'Xuất lại Word & PDF NĐ30' : 'Xuất Word & PDF NĐ30'}
+              </button>
+              <button onclick="deleteBatch('${b.BatchId}')" class="px-2.5 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 rounded-lg text-xs font-medium">Xóa</button>
+            ` : ''}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function openExportModal(batchId, batchName) {
+      document.getElementById('exportBatchId').value = batchId;
+      document.getElementById('exportBatchTitle').textContent = 'Đợt hồ sơ: ' + batchName;
+      document.getElementById('exportMarkRegistered').checked = false;
+      const incPdfEl = document.getElementById('exportIncludePdfs');
+      if (incPdfEl) incPdfEl.checked = false;
+      openModal('exportModal');
+    }
+
+    async function executeExportBatch() {
+      const batchId = document.getElementById('exportBatchId').value;
+      const signDateStr = document.getElementById('exportSignDate').value;
+      const onlyVerified = document.getElementById('exportOnlyVerified').checked;
+      const markAsRegistered = document.getElementById('exportMarkRegistered').checked;
+      const incPdfEl = document.getElementById('exportIncludePdfs');
+      const includeIndividualPdfs = markAsRegistered || Boolean(incPdfEl && incPdfEl.checked);
+      closeModal('exportModal');
+      try {
+        showLoading(includeIndividualPdfs
+          ? 'Đang tạo Word tổng (.docx) & tách PDF chuẩn Nghị định 30/2020/NĐ-CP...'
+          : '⚡ Đang xuất siêu tốc File Word tổng (.docx) chuẩn Nghị định 30/2020/NĐ-CP...');
+        const res = await runGAS('apiExportBatch', STATE.token, {
+          batchId,
+          signDateStr,
+          onlyVerified,
+          markAsRegistered,
+          includeIndividualPdfs
+        });
+        toast(res.message);
+        if (Array.isArray(res.batches)) {
+          applyBatchesToUI(res.batches);
+        } else {
+          loadBatches();
+        }
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function deleteBatch(batchId) {
+      if (!(await appConfirm('Xác nhận xóa đợt hồ sơ này cùng toàn bộ phiếu tạm trú liên quan?'))) return;
+      try {
+        showLoading('Đang xóa đợt hồ sơ...');
+        const res = await runGAS('apiDeleteBatch', STATE.token, batchId);
+        toast(res.message);
+        loadBatches();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    // =========================================================================
+    // DATA SINH VIÊN
+    // =========================================================================
+    function padCccd12Client(val) {
+      if (val === null || val === undefined) return '';
+      let s = String(val).trim().replace(/^'+/, '').trim();
+      if (!s) return '';
+      if (/^[+-]?\d+(?:[.,]\d+)?e[+-]?\d+$/i.test(s)) {
+        const n = Number(s.replace(',', '.'));
+        if (Number.isFinite(n) && n > 0) s = String(Math.round(Math.abs(n)));
+      }
+      let digits = s.replace(/[^0-9]/g, '');
+      if (!digits) return '';
+      if (digits.length < 12) return digits.padStart(12, '0');
+      while (digits.length > 12 && digits.startsWith('0')) digits = digits.slice(1);
+      return digits;
+    }
+
+    function updateCccdSyncStatusBadge(syncStats, studentsList) {
+      const badge = document.getElementById('cccdSyncStatusBadge');
+      if (!badge) return;
+      const list = Array.isArray(studentsList) ? studentsList : (STATE.students || []);
+      const valid12 = list.filter(s => String(s.Cccd || '').length === 12).length;
+      if (syncStats && typeof syncStats.rowsWithColK === 'number') {
+        const updText = syncStats.updatedColE > 0 ? ` • Vừa bù số 0 cho ${syncStats.updatedColE} ô` : '';
+        badge.textContent = `Đủ 12 số: ${valid12}/${list.length} SV (Cột K: ${syncStats.rowsWithColK} dòng${updText})`;
+      } else {
+        badge.textContent = `Đủ 12 số: ${valid12}/${list.length} SV`;
+      }
+    }
+
+    async function syncStudentsCccdColKNow() {
+      try {
+        showLoading('Đang đồng bộ CCCD Cột K → Cột E (tịnh tiến cùng hàng, bù đủ 12 số)...');
+        const res = await runGAS('apiSyncStudentsCccdColKToColE', STATE.token);
+        if (res && res.ok) {
+          STATE.students = res.students || STATE.students;
+          document.getElementById('stuTotalBadge').textContent = STATE.students.length + ' sinh viên';
+          updateCccdSyncStatusBadge(res.stats, STATE.students);
+          renderStudentsTable();
+          renderSingleStudentSelect();
+          renderMultiStudentPicker();
+          toast(res.message);
+        }
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function loadStudents() {
+      try {
+        const res = await runGAS('apiGetStudents', STATE.token);
+        STATE.students = (res.students || []).map(s => Object.assign({}, s, { Cccd: padCccd12Client(s.Cccd) }));
+        document.getElementById('stuTotalBadge').textContent = STATE.students.length + ' sinh viên';
+        updateCccdSyncStatusBadge(res.cccdSync, STATE.students);
+        renderStudentsTable();
+        renderSingleStudentSelect();
+        renderMultiStudentPicker();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }
+
+    function renderStudentsTable() {
+      const q = document.getElementById('stuSearchInput').value.trim().toLowerCase();
+      const filtered = STATE.students.filter(s =>
+        !q ||
+        s.FullName.toLowerCase().includes(q) ||
+        s.Cccd.includes(q) ||
+        s.Phone.includes(q) ||
+        (s.Email || '').toLowerCase().includes(q) ||
+        (s.Room || '').toLowerCase().includes(q)
+      );
+      const isAdmin = STATE.user.role === 'ADMIN';
+      const tbody = document.getElementById('studentsTableBody');
+      if (filtered.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="8" class="p-8 text-center text-slate-400">Chưa có dữ liệu sinh viên.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = filtered.map(s => {
+        const cccdStr = padCccd12Client(s.Cccd);
+        const is12 = cccdStr.length === 12;
+        return `
+        <tr class="hover:bg-slate-50">
+          <td class="p-2.5 font-semibold text-slate-900">${esc(s.FullName)}</td>
+          <td class="p-2.5">${esc(s.Dob)}</td>
+          <td class="p-2.5">${esc(s.Gender)}</td>
+          <td class="p-2.5 font-mono text-blue-800 font-medium whitespace-nowrap">
+            <span>${esc(cccdStr)}</span>
+            <span class="ml-1.5 inline-block px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold ${is12 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}">${is12 ? '12 số' : (cccdStr.length + ' số')}</span>
+          </td>
+          <td class="p-2.5">${esc(s.Phone)}</td>
+          <td class="p-2.5 text-xs text-slate-600">${esc(s.Email || '-')}<br/>Phòng: ${esc(s.Room || '-')}</td>
+          <td class="p-2.5 text-center">
+            ${s.SavedSignatureDataUrl
+              ? `<img src="${s.SavedSignatureDataUrl}" class="h-9 w-20 mx-auto object-contain checkerboard rounded border" title="Đã lưu lúc: ${esc(s.SavedSignatureAt || '')}" />`
+              : (s.HasSavedSignature
+                  ? `<span class="inline-block px-2 py-0.5 rounded-full text-[11px] bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">✓ Đã lưu</span>`
+                  : `<span class="text-xs text-slate-400">Chưa lưu</span>`)}
+          </td>
+          <td class="p-2.5 text-right whitespace-nowrap space-x-1">
+            ${isAdmin ? `
+              <button onclick="openAdminStudentVaultModal('${s.StudentId}')" class="px-2 py-1 text-xs bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 rounded font-semibold" title="Tạo / cập nhật chữ ký lưu của sinh viên này">✍️ Chữ ký</button>
+              <button onclick="openStudentModal('${s.StudentId}')" class="px-2.5 py-1 text-xs bg-blue-50 hover:bg-blue-100 text-blue-700 rounded font-medium">Sửa</button>
+              <button onclick="deleteStudent('${s.StudentId}')" class="px-2.5 py-1 text-xs bg-red-50 hover:bg-red-100 text-red-700 rounded font-medium">Xóa</button>
+            ` : '-'}
+          </td>
+        </tr>
+      `;
+      }).join('');
+    }
+
+    async function syncSavedSignaturesNow() {
+      try {
+        showLoading('Đang quét các hồ sơ đã ký & đồng bộ vào kho chữ ký lưu trữ...');
+        const res = await runGAS('apiSyncSavedSignatures', STATE.token);
+        if (res && res.ok) {
+          if (res.students) {
+            STATE.students = res.students.map(s => Object.assign({}, s, { Cccd: padCccd12Client(s.Cccd) }));
+            renderStudentsTable();
+            renderSingleStudentSelect();
+            renderMultiStudentPicker();
+          }
+          toast(res.message);
+        }
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    function openStudentModal(studentId) {
+      const s = studentId ? STATE.students.find(x => x.StudentId === studentId) : null;
+      document.getElementById('studentModalTitle').textContent = s ? 'Chỉnh sửa thông tin sinh viên' : 'Thêm sinh viên mới';
+      document.getElementById('stuFormId').value = s ? s.StudentId : '';
+      document.getElementById('stuFormName').value = s ? s.FullName : '';
+      document.getElementById('stuFormDob').value = s ? s.Dob : '';
+      document.getElementById('stuFormGender').value = s ? (s.Gender || 'Nam') : 'Nam';
+      document.getElementById('stuFormCccd').value = s ? s.Cccd : '';
+      document.getElementById('stuFormPhone').value = s ? s.Phone : '';
+      document.getElementById('stuFormEmail').value = s ? s.Email : '';
+      document.getElementById('stuFormRoom').value = s ? s.Room : '';
+      document.getElementById('stuFormNote').value = s ? s.Note : '';
+      openModal('studentModal');
+    }
+
+    async function saveStudentForm() {
+      const payload = {
+        StudentId: document.getElementById('stuFormId').value,
+        FullName: document.getElementById('stuFormName').value.trim(),
+        Dob: document.getElementById('stuFormDob').value.trim(),
+        Gender: document.getElementById('stuFormGender').value,
+        Cccd: padCccd12Client(document.getElementById('stuFormCccd').value.trim()),
+        Phone: document.getElementById('stuFormPhone').value.trim(),
+        Email: document.getElementById('stuFormEmail').value.trim(),
+        Room: document.getElementById('stuFormRoom').value.trim(),
+        Note: document.getElementById('stuFormNote').value.trim()
+      };
+      try {
+        showLoading('Đang lưu sinh viên...');
+        const res = await runGAS('apiSaveStudent', STATE.token, payload);
+        toast(res.message);
+        closeModal('studentModal');
+        loadStudents();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function deleteStudent(id) {
+      if (!(await appConfirm('Xác nhận xóa sinh viên này khỏi Data?'))) return;
+      try {
+        showLoading('Đang xóa...');
+        const res = await runGAS('apiDeleteStudent', STATE.token, id);
+        toast(res.message);
+        loadStudents();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    function handleImportStudentsExcel(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      parseExcelFile(file, async (rows) => {
+        if (rows.length === 0) { toast('Không tìm thấy dữ liệu hợp lệ trong file Excel.', 'warn'); return; }
+        if (!(await appConfirm(`Import ${rows.length} sinh viên vào hệ thống và tự động tạo tài khoản đăng nhập?`))) return;
+        try {
+          showLoading('Đang import dữ liệu sinh viên...');
+          const res = await runGAS('apiImportStudents', STATE.token, rows);
+          toast(res.message);
+          loadStudents();
+        } catch (err) {
+          toast(err.message, 'error');
+        } finally {
+          hideLoading();
+          e.target.value = '';
+        }
+      });
+    }
+
+    function downloadExcelTemplate() {
+      const sample = [
+        {
+          'Họ và tên': 'Nguyễn Hồ Thảo Chi',
+          'Ngày sinh': '28/02/2005',
+          'Giới tính': 'Nữ',
+          'Số định danh cá nhân': '054305000870',
+          'Số điện thoại': '0912345678',
+          'Email': 'chi.nht@gmail.com',
+          'Phòng': 'A101'
+        }
+      ];
+      const ws = XLSX.utils.json_to_sheet(sample);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'DanhSachSinhVien');
+      XLSX.writeFile(wb, 'Mau_DanhSach_SinhVien_TamTru_CT01.xlsx');
+    }
+
+    function exportStudentsExcel() {
+      const data = STATE.students.map((s, idx) => ({
+        'STT': idx + 1,
+        'Họ và tên': s.FullName,
+        'Ngày sinh': s.Dob,
+        'Giới tính': s.Gender,
+        'Số định danh cá nhân': s.Cccd,
+        'Số điện thoại': s.Phone,
+        'Email': s.Email,
+        'Phòng': s.Room,
+        'Ghi chú': s.Note
+      }));
+      const ws = XLSX.utils.json_to_sheet(data);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'DataSinhVien');
+      XLSX.writeFile(wb, 'Data_SinhVien_KTX_LongAn.xlsx');
+    }
+
+    async function syncAllStudentAccounts() {
+      try {
+        showLoading('Đang đồng bộ CCCD 12 số & tài khoản sinh viên...');
+        const res = await runGAS('apiSyncAllStudentAccounts', STATE.token);
+        toast(res.message);
+        await loadStudents();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    // =========================================================================
+    // QUẢN LÝ TÀI KHOẢN & CẤU HÌNH HỆ THỐNG (ADMIN)
+    // =========================================================================
+    async function loadUsers() {
+      try {
+        const res = await runGAS('apiGetUsers', STATE.token);
+        STATE.users = res.users || [];
+        renderUsersTable();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }
+
+    function renderUsersTable() {
+      const role = document.getElementById('filterUserRole').value;
+      const q = document.getElementById('filterUserSearch').value.trim().toLowerCase();
+      const list = STATE.users.filter(u =>
+        (role === 'ALL' || u.Role === role) &&
+        (!q || u.Username.toLowerCase().includes(q) || u.FullName.toLowerCase().includes(q))
+      );
+      document.getElementById('usersTableBody').innerHTML = list.map(u => `
+        <tr class="hover:bg-slate-50">
+          <td class="p-2.5 font-mono font-medium">${esc(u.Username)}</td>
+          <td class="p-2.5 font-semibold">${esc(u.FullName)}</td>
+          <td class="p-2.5"><span class="px-2 py-0.5 rounded text-xs font-semibold ${u.Role === 'ADMIN' ? 'bg-purple-100 text-purple-800' : (u.Role === 'STAFF' ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-700')}">${u.Role}</span></td>
+          <td class="p-2.5"><span class="px-2 py-0.5 rounded text-xs font-semibold ${u.Status === 'ACTIVE' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}">${u.Status}</span></td>
+          <td class="p-2.5 text-xs text-slate-500">${esc(u.LastLogin || '-')}</td>
+          <td class="p-2.5 text-right space-x-1 whitespace-nowrap">
+            <button onclick="resetUserPwd('${esc(u.Username)}')" class="px-2.5 py-1 text-xs bg-amber-100 hover:bg-amber-200 text-amber-900 rounded">Đặt lại MK</button>
+            <button onclick="toggleUserStatus('${esc(u.Username)}')" class="px-2.5 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded">${u.Status === 'ACTIVE' ? 'Khóa' : 'Mở khóa'}</button>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    function openUserModal() {
+      document.getElementById('usrFormUsername').value = '';
+      document.getElementById('usrFormFullName').value = '';
+      document.getElementById('usrFormRole').value = 'STAFF';
+      document.getElementById('usrFormPassword').value = '';
+      openModal('userModal');
+    }
+
+    async function saveUserForm() {
+      try {
+        showLoading('Đang lưu tài khoản...');
+        const res = await runGAS('apiSaveUser', STATE.token, {
+          Username: document.getElementById('usrFormUsername').value.trim(),
+          FullName: document.getElementById('usrFormFullName').value.trim(),
+          Role: document.getElementById('usrFormRole').value,
+          Password: document.getElementById('usrFormPassword').value
+        });
+        toast(res.message);
+        closeModal('userModal');
+        loadUsers();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function toggleUserStatus(username) {
+      try {
+        showLoading('Đang cập nhật...');
+        const res = await runGAS('apiToggleUserStatus', STATE.token, username);
+        toast(res.message);
+        loadUsers();
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function resetUserPwd(username) {
+      const pwd = await appPrompt('Nhập mật khẩu mới cho tài khoản ' + username + ' (tối thiểu 6 ký tự):', 'Đặt lại mật khẩu');
+      if (!pwd) return;
+      try {
+        showLoading('Đang đặt lại mật khẩu...');
+        const res = await runGAS('apiResetPassword', STATE.token, username, pwd);
+        toast(res.message);
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    function openChangePwdModal() {
+      document.getElementById('oldPwdInput').value = '';
+      document.getElementById('newPwdInput').value = '';
+      document.getElementById('confirmPwdInput').value = '';
+      openModal('pwdModal');
+    }
+
+    async function submitChangePassword() {
+      const oldP = document.getElementById('oldPwdInput').value;
+      const newP = document.getElementById('newPwdInput').value;
+      const cfP = document.getElementById('confirmPwdInput').value;
+      if (newP !== cfP) { toast('Mật khẩu nhập lại không khớp.', 'error'); return; }
+      try {
+        showLoading('Đang đổi mật khẩu...');
+        const res = await runGAS('apiChangePassword', STATE.token, oldP, newP);
+        toast(res.message);
+        closeModal('pwdModal');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function loadConfig() {
+      try {
+        const res = await runGAS('apiGetConfig', STATE.token);
+        const c = res.config || {};
+        STATE.pendingHeadSigBase64 = '';
+        STATE.clearHeadSigFlag = false;
+        document.getElementById('cfgMauHeader').value = c.MAU_VAN_BAN_HEADER || '';
+        document.getElementById('cfgCoQuan').value = c.CO_QUAN_CONG_AN || '';
+        document.getElementById('cfgDiaDanh').value = c.DIA_DANH || '';
+        document.getElementById('cfgNoiDung').value = c.NOI_DUNG_DE_NGHI || '';
+        document.getElementById('cfgTenDonVi').value = c.TEN_DON_VI || '';
+        document.getElementById('cfgAllowEdit').value = c.ALLOW_STUDENT_EDIT_CONTACT || 'TRUE';
+        document.getElementById('cfgTenChuHo').value = c.TEN_CHU_HO || '';
+        document.getElementById('cfgChucVuChuHo').value = c.CHUC_VU_CHU_HO || 'Đại diện Ban Quản lý KTX';
+        document.getElementById('cfgCccdChuHo').value = c.SO_DDCN_CHU_HO || '';
+        document.getElementById('cfgQuanHeChuHo').value = c.QUAN_HE_CHU_HO || 'Sinh viên nội trú';
+        document.getElementById('cfgYKienChuHo').value = c.Y_KIEN_CHU_HO || 'Đồng ý cho đăng ký tạm trú';
+        const effUrl = normalizePublicExecUrlClient(c.WEB_APP_URL || c.EFFECTIVE_WEB_APP_URL || '');
+        document.getElementById('cfgWebAppUrl').value = effUrl;
+        const diagEl = document.getElementById('cfgUrlDiagMsg');
+        if (res.urlStatus && res.urlStatus.isDevUrl) {
+          diagEl.className = 'text-[11px] mt-1 text-red-600 font-semibold';
+          diagEl.textContent = 'Đang là link /dev (bắt đăng nhập). Vui lòng thay bằng link đuôi /exec từ mục Triển khai!';
+        } else if (effUrl) {
+          diagEl.className = 'text-[11px] mt-1 text-emerald-700 font-medium';
+          diagEl.textContent = 'Đường dẫn công khai hợp lệ (đã tự động chuẩn hóa chống đòi đăng nhập mail tổ chức).';
+        } else {
+          diagEl.textContent = '';
+        }
+        document.getElementById('cfgSignExpDays').value = c.SIGN_TOKEN_EXP_DAYS || '30';
+        document.getElementById('cfgAutoMailSigned').value = c.AUTO_EMAIL_ON_SIGNED || 'TRUE';
+        document.getElementById('cfgAutoMailChecked').value = c.AUTO_EMAIL_ON_CHECKED || 'TRUE';
+        document.getElementById('cfgAutoMailRegistered').value = c.AUTO_EMAIL_ON_REGISTERED || 'TRUE';
+        document.getElementById('cfgAutoMailCreate').value = c.AUTO_EMAIL_ON_CREATE || 'TRUE';
+        STATE.savedHeadSignatures = res.savedHeadSignatures || [];
+        renderHeadSigPreview(c.CHU_KY_CHU_HO_DATA_URL || '');
+        renderHeadSigVaultList();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }
+
+    function renderHeadSigVaultList() {
+      const list = STATE.savedHeadSignatures || [];
+      const badge = document.getElementById('headSigVaultCountBadge');
+      const wrap = document.getElementById('headSigVaultList');
+      if (!badge || !wrap) return;
+      badge.textContent = `${list.length} mẫu đã lưu`;
+
+      if (list.length === 0) {
+        wrap.innerHTML = `<div class="sm:col-span-2 lg:col-span-3 text-slate-500 italic py-2">Chưa có mẫu chữ ký Chủ hộ nào trong kho. Hãy tải ảnh / ký trực tiếp ở trên rồi bấm "Lưu mẫu chữ ký & con dấu BQL này vào kho dùng về sau".</div>`;
+        return;
+      }
+
+      wrap.innerHTML = list.map(item => `
+        <div class="bg-white border border-indigo-200 rounded-xl p-2.5 flex flex-col justify-between gap-2 shadow-sm">
+          <div>
+            <div class="font-bold text-slate-900 truncate" title="${esc(item.label)}">${esc(item.label)}</div>
+            <div class="text-[11px] text-slate-500">Người ký: <b>${esc(item.tenChuHo || '-')}</b> • ${esc(item.savedAt || '')}</div>
+          </div>
+          <div class="h-14 rounded-lg border border-slate-200 checkerboard flex items-center justify-center p-1">
+            ${item.dataUrl
+              ? `<img src="${item.dataUrl}" class="max-h-12 max-w-full object-contain" alt="Mẫu BQL" />`
+              : `<span class="text-[11px] text-slate-400">Đã lưu trên Drive</span>`}
+          </div>
+          <div class="flex items-center justify-end gap-1.5">
+            <button type="button" onclick="applyHeadSigFromVault('${esc(item.id)}')"
+              class="flex-1 py-1 px-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[11px] font-semibold">
+              Dùng mẫu này
+            </button>
+            <button type="button" onclick="deleteHeadSigFromVault('${esc(item.id)}')"
+              class="py-1 px-2 bg-red-50 hover:bg-red-100 text-red-700 rounded text-[11px] font-medium">
+              Xóa
+            </button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function saveCurrentHeadSigToVault() {
+      flushSignaturePadNow('headDrawCanvas');
+      const currentDataUrl = STATE.pendingHeadSigBase64 || (document.getElementById('headSigPreviewImg') && !document.getElementById('headSigPreviewImg').classList.contains('hidden') ? document.getElementById('headSigPreviewImg').src : '');
+      if (!currentDataUrl || currentDataUrl.indexOf('data:image/') !== 0) {
+        toast('Vui lòng tải ảnh hoặc ký chữ ký Đại diện BQL trước khi lưu vào kho.', 'warn');
+        return;
+      }
+      const tenChuHo = document.getElementById('cfgTenChuHo').value.trim();
+      const cccdChuHo = document.getElementById('cfgCccdChuHo').value.trim();
+      const defaultName = tenChuHo ? `${tenChuHo} - Mẫu con dấu & chữ ký` : 'Mẫu con dấu & chữ ký BQL';
+      const customLabel = await appPrompt('Nhập tên gợi nhớ cho mẫu chữ ký & con dấu Chủ hộ này:', defaultName, 'Lưu mẫu chữ ký Chủ hộ');
+      if (customLabel === null) return;
+
+      try {
+        showLoading('Đang lưu mẫu chữ ký Chủ hộ vào kho lưu trữ...');
+        const res = await runGAS('apiManageHeadSignatureVault', STATE.token, {
+          action: 'SAVE',
+          label: String(customLabel || defaultName).trim(),
+          tenChuHo,
+          cccdChuHo,
+          signatureBase64: currentDataUrl
+        });
+        STATE.savedHeadSignatures = res.savedHeadSignatures || [];
+        renderHeadSigVaultList();
+        toast(res.message);
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function applyHeadSigFromVault(id) {
+      try {
+        showLoading('Đang nạp mẫu chữ ký Chủ hộ đã lưu...');
+        const res = await runGAS('apiManageHeadSignatureVault', STATE.token, { action: 'APPLY', id });
+        if (res && res.ok) {
+          STATE.config = res.config || STATE.config;
+          STATE.savedHeadSignatures = res.savedHeadSignatures || STATE.savedHeadSignatures;
+          STATE.pendingHeadSigBase64 = '';
+          STATE.clearHeadSigFlag = false;
+          if (res.applied) {
+            if (res.applied.tenChuHo) document.getElementById('cfgTenChuHo').value = res.applied.tenChuHo;
+            if (res.applied.cccdChuHo) document.getElementById('cfgCccdChuHo').value = res.applied.cccdChuHo;
+            renderHeadSigPreview(res.applied.dataUrl || STATE.config.CHU_KY_CHU_HO_DATA_URL || '');
+          }
+          renderHeadSigVaultList();
+          toast(res.message);
+        }
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function deleteHeadSigFromVault(id) {
+      if (!(await appConfirm('Xóa mẫu chữ ký Chủ hộ này khỏi kho lưu trữ?'))) return;
+      try {
+        showLoading('Đang xóa mẫu chữ ký khỏi kho...');
+        const res = await runGAS('apiManageHeadSignatureVault', STATE.token, { action: 'DELETE', id });
+        STATE.savedHeadSignatures = res.savedHeadSignatures || [];
+        renderHeadSigVaultList();
+        toast(res.message);
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function saveSystemConfig() {
+      flushSignaturePadNow('headDrawCanvas');
+      try {
+        showLoading('Đang lưu cấu hình, chữ ký Đại diện BQL & Email...');
+        const payload = {
+          MAU_VAN_BAN_HEADER: document.getElementById('cfgMauHeader').value.trim(),
+          CO_QUAN_CONG_AN: document.getElementById('cfgCoQuan').value.trim(),
+          DIA_DANH: document.getElementById('cfgDiaDanh').value.trim(),
+          NOI_DUNG_DE_NGHI: document.getElementById('cfgNoiDung').value.trim(),
+          TEN_DON_VI: document.getElementById('cfgTenDonVi').value.trim(),
+          ALLOW_STUDENT_EDIT_CONTACT: document.getElementById('cfgAllowEdit').value,
+          TEN_CHU_HO: document.getElementById('cfgTenChuHo').value.trim(),
+          CHUC_VU_CHU_HO: document.getElementById('cfgChucVuChuHo').value.trim(),
+          SO_DDCN_CHU_HO: document.getElementById('cfgCccdChuHo').value.trim(),
+          QUAN_HE_CHU_HO: document.getElementById('cfgQuanHeChuHo').value.trim(),
+          Y_KIEN_CHU_HO: document.getElementById('cfgYKienChuHo').value.trim(),
+          WEB_APP_URL: document.getElementById('cfgWebAppUrl').value.trim(),
+          SIGN_TOKEN_EXP_DAYS: document.getElementById('cfgSignExpDays').value.trim() || '30',
+          AUTO_EMAIL_ON_SIGNED: document.getElementById('cfgAutoMailSigned').value,
+          AUTO_EMAIL_ON_CHECKED: document.getElementById('cfgAutoMailChecked').value,
+          AUTO_EMAIL_ON_REGISTERED: document.getElementById('cfgAutoMailRegistered').value,
+          AUTO_EMAIL_ON_CREATE: document.getElementById('cfgAutoMailCreate').value
+        };
+        if (STATE.pendingHeadSigBase64) {
+          payload.HEAD_SIGNATURE_BASE64 = STATE.pendingHeadSigBase64;
+        } else if (STATE.clearHeadSigFlag) {
+          payload.CLEAR_HEAD_SIGNATURE = true;
+        }
+        const res = await runGAS('apiSaveConfig', STATE.token, payload);
+        STATE.config = res.config || STATE.config;
+        if (res.savedHeadSignatures) {
+          STATE.savedHeadSignatures = res.savedHeadSignatures;
+          renderHeadSigVaultList();
+        }
+        STATE.pendingHeadSigBase64 = '';
+        STATE.clearHeadSigFlag = false;
+        toast(res.message);
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function loadLogs() {
+      try {
+        const res = await runGAS('apiGetLogs', STATE.token);
+        document.getElementById('logsTableBody').innerHTML = (res.logs || []).map(l => `
+          <tr>
+            <td class="p-2 whitespace-nowrap">${esc(l.Timestamp)}</td>
+            <td class="p-2 font-mono">${esc(l.Username)}</td>
+            <td class="p-2">${esc(l.Role)}</td>
+            <td class="p-2 font-semibold">${esc(l.Action)}</td>
+            <td class="p-2">${esc(l.Target)}</td>
+            <td class="p-2">${esc(l.Detail)}</td>
+          </tr>
+        `).join('');
+      } catch (err) {}
+    }
+
+    // =========================================================================
+    // DEMO SANDBOX SERVER (CHỈ CHẠY KHI XEM TRƯỚC TRONG CANVAS NGOÀI APPS SCRIPT)
+    // =========================================================================
+    function createSampleSignaturePng(textLabel, strokeColor) {
+      const c = document.createElement('canvas');
+      c.width = 280; c.height = 110;
+      const ctx = c.getContext('2d');
+      ctx.strokeStyle = strokeColor || '#0b2e8a';
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(28, 78);
+      ctx.bezierCurveTo(55, 18, 92, 22, 76, 82);
+      ctx.bezierCurveTo(68, 96, 118, 35, 145, 58);
+      ctx.bezierCurveTo(168, 75, 198, 32, 245, 52);
+      ctx.moveTo(48, 86);
+      ctx.quadraticCurveTo(145, 70, 252, 78);
+      ctx.stroke();
+      ctx.font = 'italic 16px Georgia, serif';
+      ctx.fillStyle = strokeColor || '#0b2e8a';
+      ctx.fillText(textLabel || '', 95, 98);
+      return trimTransparentCanvas(c);
+    }
+
+    const DemoMockServer = (() => {
+      let db = null;
+      function init() {
+        if (db) return;
+        const bqlSig = createSampleSignaturePng('Minh', '#0b2e8a');
+        const stuSig = createSampleSignaturePng('Chi', '#0b2e8a');
+        db = {
+          quota: 98,
+          config: {
+            MAU_VAN_BAN_HEADER: 'Mẫu CT01 ban hành kèm theo Thông tư số 116/2026/TT-BCA ngày 29 tháng 6 năm 2026 của Bộ trưởng Bộ Công an',
+            CO_QUAN_CONG_AN: 'Công an phường Khánh Hậu',
+            NOI_DUNG_DE_NGHI: 'Đăng ký tạm trú tại Ký túc xá Phân hiệu Trường Đại học Sư phạm Thành phố Hồ Chí Minh tại Long An, Số 934 Quốc lộ 1, phường Khánh Hậu, tỉnh Tây Ninh.',
+            DIA_DANH: 'Tây Ninh',
+            TEN_DON_VI: 'Ký túc xá Phân hiệu Long An - Trường ĐH Sư phạm TP.HCM',
+            TEN_CHU_HO: 'Hồ Văn Tám',
+            CHUC_VU_CHU_HO: '',
+            SO_DDCN_CHU_HO: '',
+            QUAN_HE_CHU_HO: '',
+            Y_KIEN_CHU_HO: '',
+            CHU_KY_CHU_HO_DATA_URL: bqlSig,
+            ALLOW_STUDENT_EDIT_CONTACT: 'TRUE',
+            AUTO_EMAIL_ON_CREATE: 'TRUE',
+            AUTO_EMAIL_ON_CHECKED: 'TRUE',
+            AUTO_EMAIL_ON_REGISTERED: 'TRUE',
+            SIGN_TOKEN_EXP_DAYS: '30',
+            WEB_APP_URL: window.location.href.split('?')[0]
+          },
+          users: [
+            { Username: 'admin', pwd: 'Admin@123', FullName: 'Quản trị viên Ban Quản lý KTX', Role: 'ADMIN', StudentId: '', Status: 'ACTIVE', LastLogin: '03/12/2026 07:30:00' },
+            { Username: 'chuyenvien', pwd: 'Staff@123', FullName: 'Chuyên viên Quản lý Hồ sơ', Role: 'STAFF', StudentId: '', Status: 'ACTIVE', LastLogin: '03/12/2026 07:35:00' },
+            { Username: '054305000870', pwd: '054305000870', FullName: 'Nguyễn Hồ Thảo Chi', Role: 'STUDENT', StudentId: 'SV_001', Status: 'ACTIVE', LastLogin: '' },
+            { Username: '080205001568', pwd: '080205001568', FullName: 'Trần Minh Khôi', Role: 'STUDENT', StudentId: 'SV_002', Status: 'ACTIVE', LastLogin: '' }
+          ],
+          students: [
+            { StudentId: 'SV_001', FullName: 'Nguyễn Hồ Thảo Chi', Dob: '28/02/2005', Gender: 'Nữ', Cccd: '', ColK_RawCccd: 54305000870, Phone: '0912345678', Email: 'chi.nht@gmail.com', Room: 'A101', Note: '' },
+            { StudentId: 'SV_002', FullName: 'Trần Minh Khôi', Dob: '14/09/2005', Gender: 'Nam', Cccd: '', ColK_RawCccd: 80205001568, Phone: '0987654321', Email: 'khoi.tm@gmail.com', Room: 'B204', Note: '' },
+            { StudentId: 'SV_003', FullName: 'Lê Ngọc Phương Anh', Dob: '05/01/2006', Gender: 'Nữ', Cccd: '79306004321', ColK_RawCccd: 79306004321, Phone: '0903112233', Email: 'anh.lnp@gmail.com', Room: 'A102', Note: '' },
+            { StudentId: 'SV_004', FullName: 'Phạm Quốc Bảo', Dob: '19/11/2005', Gender: 'Nam', Cccd: '', ColK_RawCccd: 1205009876, Phone: '0938123456', Email: 'bao.pq@gmail.com', Room: 'B105', Note: 'Đồng bộ từ Cột K thiếu 2 số 0 đầu' }
+          ],
+          batches: [
+            { BatchId: 'DOT_261203_101', BatchName: 'Đợt đăng ký tạm trú Học kỳ I năm học 2026 - 2027', CreatedBy: 'admin', CreatedAt: '03/12/2026 07:15:00', Status: 'OPEN', WordUrl: '', PdfZipUrl: '', PdfFolderUrl: '' }
+          ],
+          registrations: [
+            {
+              RegId: 'HS_261203_001', BatchId: 'DOT_261203_101', StudentId: 'SV_001',
+              FullName: 'Nguyễn Hồ Thảo Chi', Dob: '28/02/2005', Gender: 'Nữ', Cccd: '054305000870',
+              Phone: '0912345678', Email: 'chi.nht@gmail.com', Status: 'CHO_KY',
+              SignatureDataUrl: '', SignedAt: '', SubmittedAt: '', CheckedBy: '', CheckedAt: '',
+              StaffNote: '', PdfUrl: '', InviteSentAt: '03/12/2026 07:15:05', LastMailType: 'INVITE_SIGN',
+              SignToken: 'eyJyIjoiSFNfMjYxMjAzXzAwMSIsImMiOiIwNTQzMDUwMDA4NzAifQ.HMAC_DEMO_001'
+            },
+            {
+              RegId: 'HS_261203_002', BatchId: 'DOT_261203_101', StudentId: 'SV_002',
+              FullName: 'Trần Minh Khôi', Dob: '14/09/2005', Gender: 'Nam', Cccd: '080205001568',
+              Phone: '0987654321', Email: 'khoi.tm@gmail.com', Status: 'DA_GUI',
+              SignatureDataUrl: stuSig, SignedAt: '03/12/2026 07:25:00', SubmittedAt: '03/12/2026 07:25:00',
+              CheckedBy: '', CheckedAt: '', StaffNote: '', PdfUrl: '', InviteSentAt: '03/12/2026 07:15:05',
+              LastMailType: 'INVITE_SIGN', SignToken: 'eyJyIjoiSFNfMjYxMjAzXzAwMiIsImMiOiIwODAyMDUwMDE1NjgifQ.HMAC_DEMO_002'
+            },
+            {
+              RegId: 'HS_261203_003', BatchId: 'DOT_261203_101', StudentId: 'SV_003',
+              FullName: 'Lê Ngọc Phương Anh', Dob: '05/01/2006', Gender: 'Nữ', Cccd: '079306004321',
+              Phone: '0903112233', Email: 'anh.lnp@gmail.com', Status: 'DU_HO_SO',
+              SignatureDataUrl: stuSig, SignedAt: '03/12/2026 07:20:00', SubmittedAt: '03/12/2026 07:20:00',
+              CheckedBy: 'chuyenvien', CheckedAt: '03/12/2026 07:35:00', StaffNote: '', PdfUrl: '',
+              InviteSentAt: '03/12/2026 07:15:05', LastMailType: 'CHECKED_OK',
+              SignToken: 'eyJyIjoiSFNfMjYxMjAzXzAwMyIsImMiOiIwNzkzMDYwMDQzMjEifQ.HMAC_DEMO_003'
+            }
+          ],
+          savedSignatures: {
+            '080205001568': { Cccd: '080205001568', StudentId: 'SV_002', FullName: 'Trần Minh Khôi', SignatureDataUrl: stuSig, SavedSource: 'HISTORY', UpdatedAt: '03/12/2026 07:25:00' },
+            '079306004321': { Cccd: '079306004321', StudentId: 'SV_003', FullName: 'Lê Ngọc Phương Anh', SignatureDataUrl: stuSig, SavedSource: 'HISTORY', UpdatedAt: '03/12/2026 07:20:00' }
+          },
+          savedHeadSignatures: [
+            { id: 'BQL_DEMO_1', label: 'Hồ Văn Tám - Mẫu con dấu & chữ ký chuẩn', tenChuHo: 'Hồ Văn Tám', cccdChuHo: '', dataUrl: bqlSig, savedAt: '03/12/2026 07:00:00' }
+          ],
+          sessions: {},
+          logs: [
+            { Timestamp: '03/12/2026 07:35:00', Username: 'chuyenvien', Role: 'STAFF', Action: 'VERIFY_REG', Target: 'HS_261203_003', Detail: 'DU_HO_SO (Đã gửi email SV)' },
+            { Timestamp: '03/12/2026 07:15:05', Username: 'admin', Role: 'ADMIN', Action: 'SEND_INVITE_EMAILS', Target: 'DOT_261203_101', Detail: 'Đã gửi: 3 email mời ký (2 ô lựa chọn)' }
+          ]
+        };
+      }
+
+      function nowStr() {
+        return new Date().toLocaleString('vi-VN');
+      }
+
+      async function call(fn, args) {
+        init();
+        await new Promise(r => setTimeout(r, 150));
+        if (fn === 'apiRequestStudentEmailOtp') {
+          mockSyncColKToColE();
+          const emailLower = String(args[0] || '').trim().toLowerCase();
+          const st = db.students.find(s => String(s.Email || '').trim().toLowerCase() === emailLower);
+          if (!st) {
+            throw new Error(`Địa chỉ email "${emailLower}" chưa có trong danh sách sinh viên KTX. (Trong bản Demo, hãy thử: chi.nht@gmail.com)`);
+          }
+          const demoOtp = '686868';
+          db.pendingOtps = db.pendingOtps || {};
+          db.pendingOtps[emailLower] = { otp: demoOtp, student: st, exp: Date.now() + 300000, attempts: 0 };
+          return {
+            ok: true,
+            email: emailLower,
+            maskedEmail: emailLower,
+            studentName: st.FullName,
+            expiresInSeconds: 300,
+            cooldownSeconds: 15,
+            message: `[Chế độ Demo] Đã tạo mã OTP 6 số cho ${st.FullName}: ${demoOtp} (Khi chạy thật trên Cloudflare + Apps Script, mã OTP ngẫu nhiên sẽ gửi thẳng vào Gmail sinh viên).`
+          };
+        }
+        if (fn === 'apiVerifyStudentEmailOtp') {
+          const emailLower = String(args[0] || '').trim().toLowerCase();
+          const code = String(args[1] || '').replace(/\D/g, '');
+          const rec = (db.pendingOtps || {})[emailLower];
+          if (!rec) throw new Error('Mã OTP đã hết hạn hoặc chưa được gửi. Vui lòng bấm Gửi lại mã OTP.');
+          if (code !== rec.otp) {
+            rec.attempts++;
+            throw new Error(`Mã xác thực OTP không đúng (Mã Demo là ${rec.otp}).`);
+          }
+          delete db.pendingOtps[emailLower];
+          const token = 'DEMO_OTP_TK_' + Date.now();
+          const session = { username: padCccd12Client(rec.student.Cccd), fullName: rec.student.FullName, role: 'STUDENT', studentId: rec.student.StudentId, loginMethod: 'GMAIL_OTP' };
+          db.sessions[token] = session;
+          db.logs.unshift({ Timestamp: nowStr(), Username: session.username, Role: 'STUDENT', Action: 'LOGIN_GMAIL_OTP', Target: emailLower, Detail: 'Sinh viên xác thực 6 số OTP qua Gmail thành công' });
+          return {
+            ok: true,
+            token,
+            user: session,
+            config: Object.assign({}, db.config, { CHU_KY_CHU_HO_DATA_URL: '' }),
+            message: `Xác thực 6 số OTP thành công! Chào mừng sinh viên ${rec.student.FullName}.`
+          };
+        }
+        if (fn === 'apiLogin') {
+          const [u, p] = args;
+          const found = db.users.find(x => x.Username.toLowerCase() === String(u).toLowerCase() && x.pwd === p);
+          if (!found) return { ok: false, message: 'Sai tên đăng nhập hoặc mật khẩu.' };
+          const token = 'DEMO_TK_' + Date.now();
+          const session = { username: found.Username, fullName: found.FullName, role: found.Role, studentId: found.StudentId };
+          db.sessions[token] = session;
+          const safeCfg = Object.assign({}, db.config, {
+            CHU_KY_CHU_HO_DATA_URL: (session.role === 'ADMIN' || session.role === 'STAFF') ? db.config.CHU_KY_CHU_HO_DATA_URL : ''
+          });
+          return { ok: true, token, user: session, config: safeCfg };
+        }
+        if (fn === 'apiGetSession') {
+          const s = db.sessions[args[0]];
+          if (!s) return { ok: false };
+          const safeCfg = Object.assign({}, db.config, {
+            CHU_KY_CHU_HO_DATA_URL: (s.role === 'ADMIN' || s.role === 'STAFF') ? db.config.CHU_KY_CHU_HO_DATA_URL : ''
+          });
+          return { ok: true, user: s, config: safeCfg };
+        }
+        if (fn === 'apiLogout') { delete db.sessions[args[0]]; return { ok: true }; }
+        if (fn === 'apiGetMailQuota') return { ok: true, remaining: db.quota };
+        if (fn === 'apiGetDirectSignContext') {
+          const tk = args[0];
+          const r = db.registrations.find(x => x.SignToken === tk) || db.registrations[0];
+          const b = db.batches.find(x => x.BatchId === r.BatchId) || {};
+          const st = db.students.find(x => x.StudentId === r.StudentId) || {};
+          const canSign = ['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(r.Status);
+          const stuSafeCfg = Object.assign({}, db.config, { CHU_KY_CHU_HO_DATA_URL: '' });
+          const sv = db.savedSignatures[padCccd12Client(r.Cccd)] || null;
+          return {
+            ok: true,
+            canSign,
+            config: stuSafeCfg,
+            savedSignature: { hasSaved: Boolean(sv && sv.SignatureDataUrl), dataUrl: sv ? sv.SignatureDataUrl : '', updatedAt: sv ? sv.UpdatedAt : '' },
+            registration: Object.assign({}, r, { BatchName: b.BatchName, Room: st.Room })
+          };
+        }
+        if (fn === 'apiSubmitDirectSignature') {
+          const p = args[0];
+          const r = db.registrations.find(x => x.SignToken === p.signToken) || db.registrations[0];
+          if (['DA_GUI', 'DU_HO_SO', 'DA_DANG_KY'].includes(r.Status)) {
+            throw new Error('Hồ sơ đã được ký gửi trước đó nên đã khóa ký lại.');
+          }
+          r.SignatureDataUrl = p.signatureBase64;
+          r.Status = 'DA_GUI';
+          if (p.phone) r.Phone = p.phone;
+          if (p.email) r.Email = p.email;
+          r.SubmittedAt = nowStr();
+          r.LastMailType = 'SIGNED_OK';
+          if (p.saveForFuture !== false) {
+            const c12 = padCccd12Client(r.Cccd);
+            db.savedSignatures[c12] = { Cccd: c12, StudentId: r.StudentId, FullName: r.FullName, SignatureDataUrl: p.signatureBase64, SavedSource: 'DIRECT_SIGN', UpdatedAt: r.SubmittedAt };
+          }
+          db.quota = Math.max(0, db.quota - 1);
+          db.logs.unshift({ Timestamp: nowStr(), Username: r.Cccd, Role: 'DIRECT_LINK', Action: 'DIRECT_SIGN_SUBMIT', Target: r.RegId, Detail: 'Ký trực tiếp qua link mã hóa (Đã lưu chữ ký dùng về sau)' });
+          return { ok: true, submittedAt: r.SubmittedAt, mailSent: true, message: 'Đã ký điện tử Mẫu CT01 và gửi hồ sơ thành công!' };
+        }
+        if (fn === 'apiGetBatches') {
+          const list = db.batches.map(b => {
+            const rs = db.registrations.filter(r => r.BatchId === b.BatchId);
+            return Object.assign({}, b, {
+              Stats: {
+                total: rs.length,
+                choKy: rs.filter(x => x.Status === 'CHO_KY').length,
+                daGui: rs.filter(x => x.Status === 'DA_GUI').length,
+                thuHoi: rs.filter(x => x.Status === 'THU_HOI').length,
+                boSung: rs.filter(x => x.Status === 'YEU_CAU_BO_SUNG').length,
+                duHoSo: rs.filter(x => x.Status === 'DU_HO_SO').length,
+                daDangKy: rs.filter(x => x.Status === 'DA_DANG_KY').length
+              }
+            });
+          });
+          return { ok: true, batches: list };
+        }
+        if (fn === 'apiGetRegistrations') {
+          const f = args[1] || {};
+          let rs = db.registrations.slice();
+          if (f.batchId && f.batchId !== 'ALL') rs = rs.filter(x => x.BatchId === f.batchId);
+          if (f.status && f.status !== 'ALL') rs = rs.filter(x => x.Status === f.status);
+          return {
+            ok: true,
+            registrations: rs.map(r => {
+              const b = db.batches.find(x => x.BatchId === r.BatchId) || {};
+              const base = db.config.WEB_APP_URL || window.location.href.split('?')[0];
+              const sep = base.includes('?') ? '&' : '?';
+              const sv = db.savedSignatures[padCccd12Client(r.Cccd)] || null;
+              return Object.assign({}, r, {
+                BatchName: b.BatchName || r.BatchId,
+                HasSignature: Boolean(r.SignatureDataUrl),
+                HasSavedSignature: Boolean(sv && sv.SignatureDataUrl),
+                SavedSignatureDataUrl: sv ? sv.SignatureDataUrl : '',
+                SavedSignatureAt: sv ? sv.UpdatedAt : '',
+                DirectSignUrl: `${base}${sep}mode=direct_sign&signToken=${encodeURIComponent(r.SignToken)}`
+              });
+            })
+          };
+        }
+        if (fn === 'apiSendInviteEmails') {
+          const p = args[1] || {};
+          let targets = db.registrations.filter(r => (p.regIds && p.regIds.includes(r.RegId)) || (p.batchId && r.BatchId === p.batchId && r.Status === 'CHO_KY'));
+          targets.forEach(r => { r.InviteSentAt = nowStr(); r.LastMailType = 'INVITE_SIGN'; db.quota = Math.max(0, db.quota - 1); });
+          db.logs.unshift({ Timestamp: nowStr(), Username: 'admin', Role: 'ADMIN', Action: 'SEND_INVITE_EMAILS', Target: p.batchId || 'SELECTED', Detail: `Đã gửi ${targets.length} email mời ký (2 ô)` });
+          return { ok: true, sentCount: targets.length, message: `Đã gửi ${targets.length} email mời ký điện tử Mẫu CT01 (gồm 2 ô: Đăng nhập & Ký trực tiếp mã hóa).` };
+        }
+        if (fn === 'apiAdminSignOnBehalf') {
+          const s = db.sessions[args[0]];
+          if (!s || s.role !== 'ADMIN') {
+            throw new Error('Bạn không có quyền truy cập chức năng này.');
+          }
+          const p = args[1] || {};
+          const r = db.registrations.find(x => x.RegId === p.regId);
+          if (!r) throw new Error('Không tìm thấy hồ sơ cần ký thay.');
+          if (!p.signatureBase64 || String(p.signatureBase64).indexOf('data:image/png;base64,') !== 0) {
+            throw new Error('Dữ liệu chữ ký không hợp lệ.');
+          }
+          const nextStatus = ['DA_GUI', 'DU_HO_SO', 'DA_DANG_KY'].includes(p.nextStatus) ? p.nextStatus : 'DU_HO_SO';
+          const ts = nowStr();
+          if (p.phone !== undefined) r.Phone = p.phone;
+          if (p.email !== undefined) r.Email = p.email;
+          const stu = db.students.find(st => st.StudentId === r.StudentId || st.Cccd === r.Cccd);
+          if (stu) {
+            if (p.phone !== undefined) stu.Phone = p.phone;
+            if (p.email !== undefined) stu.Email = p.email;
+          }
+          r.SignatureDataUrl = p.signatureBase64;
+          r.Status = nextStatus;
+          if (p.saveForFuture !== false) {
+            const c12 = padCccd12Client(r.Cccd);
+            db.savedSignatures[c12] = { Cccd: c12, StudentId: r.StudentId, FullName: r.FullName, SignatureDataUrl: p.signatureBase64, SavedSource: 'ADMIN_PROXY', UpdatedAt: ts };
+          }
+          r.SignedAt = ts;
+          r.SubmittedAt = r.SubmittedAt || ts;
+          r.StaffNote = p.staffNote || `Admin (${s.username}) ký thay hồ sơ`;
+          if (nextStatus === 'DU_HO_SO') {
+            r.CheckedBy = s.username;
+            r.CheckedAt = ts;
+          } else if (nextStatus === 'DA_DANG_KY') {
+            r.CheckedBy = r.CheckedBy || s.username;
+            r.CheckedAt = r.CheckedAt || ts;
+            r.RegisteredBy = s.username;
+            r.RegisteredAt = ts;
+          }
+          let mailSent = false;
+          if (p.sendEmail && r.Email && r.Email.includes('@')) {
+            mailSent = true;
+            r.LastMailType = nextStatus === 'DA_DANG_KY' ? 'REGISTERED_OK' : (nextStatus === 'DU_HO_SO' ? 'CHECKED_OK' : 'SIGNED_OK');
+            db.quota = Math.max(0, db.quota - 1);
+          }
+          db.logs.unshift({
+            Timestamp: ts,
+            Username: s.username,
+            Role: 'ADMIN',
+            Action: 'ADMIN_SIGN_ON_BEHALF',
+            Target: r.RegId,
+            Detail: `Admin ký thay hồ sơ CT01 cho ${r.FullName} (${r.Cccd}) -> ${nextStatus}${mailSent ? ' (Đã gửi email SV)' : ''}`
+          });
+          const statusMap = {
+            DA_GUI: 'Đã ký gửi - Chờ kiểm tra',
+            DU_HO_SO: 'Đã kiểm tra xong (Đủ hồ sơ)',
+            DA_DANG_KY: 'Đã đăng ký xong'
+          };
+          return {
+            ok: true,
+            regId: r.RegId,
+            status: nextStatus,
+            signedAt: ts,
+            mailSent,
+            signatureDataUrl: r.SignatureDataUrl,
+            message: `Admin đã ký thay hồ sơ CT01 cho sinh viên ${r.FullName} và chuyển sang "${statusMap[nextStatus]}"${mailSent ? ' (đã gửi email thông báo).' : '.'}`
+          };
+        }
+        if (fn === 'apiVerifyRegistration') {
+          const p = args[1];
+          const r = db.registrations.find(x => x.RegId === p.regId);
+          r.Status = p.decision;
+          r.StaffNote = p.staffNote || '';
+          if (p.decision === 'DU_HO_SO') r.LastMailType = 'CHECKED_OK';
+          if (p.decision === 'DA_DANG_KY') { r.LastMailType = 'REGISTERED_OK'; r.RegisteredAt = nowStr(); }
+          if (p.decision === 'YEU_CAU_BO_SUNG') r.LastMailType = 'RETURNED';
+          db.quota = Math.max(0, db.quota - 1);
+          db.logs.unshift({ Timestamp: nowStr(), Username: 'admin', Role: 'ADMIN', Action: 'VERIFY_REG', Target: r.RegId, Detail: `${p.decision} (Đã gửi email báo SV)` });
+          return {
+            ok: true,
+            message: p.decision === 'DU_HO_SO'
+              ? 'Đã tích KIỂM TRA XONG & gửi email thông báo cho sinh viên.'
+              : (p.decision === 'DA_DANG_KY' ? 'Đã xác nhận ĐĂNG KÝ XONG & gửi email thông báo cho sinh viên.' : 'Đã trả hồ sơ & gửi email kèm link ký lại cho sinh viên.')
+          };
+        }
+        if (fn === 'apiBatchVerifyRegistrations') {
+          const [, ids, decision] = args;
+          let cnt = 0;
+          db.registrations.forEach(r => {
+            if (ids.includes(r.RegId) && r.SignatureDataUrl) {
+              r.Status = decision;
+              r.LastMailType = decision === 'DA_DANG_KY' ? 'REGISTERED_OK' : 'CHECKED_OK';
+              cnt++;
+            }
+          });
+          return { ok: true, count: cnt, message: `Đã cập nhật ${cnt} hồ sơ và gửi ${cnt} email thông báo cho sinh viên.` };
+        }
+        if (fn === 'apiMarkBatchRegistered') {
+          const batchId = args[1];
+          let cnt = 0;
+          db.registrations.forEach(r => {
+            if (r.BatchId === batchId && r.SignatureDataUrl) {
+              r.Status = 'DA_DANG_KY';
+              r.LastMailType = 'REGISTERED_OK';
+              r.RegisteredAt = nowStr();
+              cnt++;
+            }
+          });
+          return { ok: true, count: cnt, message: `Đã xác nhận ĐĂNG KÝ XONG cho ${cnt} hồ sơ và gửi email báo sinh viên.` };
+        }
+        if (fn === 'apiGetStudentPortal') {
+          mockSyncColKToColE();
+          const sess = db.sessions[args[0]];
+          const s = (sess && db.students.find(x => x.StudentId === sess.studentId || padCccd12Client(x.Cccd) === padCccd12Client(sess.username))) || db.students[0];
+          const sv = db.savedSignatures[padCccd12Client(s.Cccd)] || null;
+          const regs = db.registrations.filter(r => r.StudentId === s.StudentId).map(r => Object.assign({}, r, {
+            BatchName: db.batches[0].BatchName, BatchCreatedAt: db.batches[0].CreatedAt
+          }));
+          return {
+            ok: true,
+            student: s,
+            savedSignature: { hasSaved: Boolean(sv && sv.SignatureDataUrl), dataUrl: sv ? sv.SignatureDataUrl : '', updatedAt: sv ? sv.UpdatedAt : '' },
+            registrations: regs,
+            config: Object.assign({}, db.config, { CHU_KY_CHU_HO_DATA_URL: '' })
+          };
+        }
+        if (fn === 'apiStudentSubmitSignature') {
+          const [, regId, sig, saveFuture] = args;
+          const r = db.registrations.find(x => x.RegId === regId);
+          r.SignatureDataUrl = sig; r.Status = 'DA_GUI'; r.SubmittedAt = nowStr(); r.LastMailType = 'SIGNED_OK';
+          if (saveFuture !== false) {
+            const c12 = padCccd12Client(r.Cccd);
+            db.savedSignatures[c12] = { Cccd: c12, StudentId: r.StudentId, FullName: r.FullName, SignatureDataUrl: sig, SavedSource: 'STUDENT_PORTAL', UpdatedAt: r.SubmittedAt };
+          }
+          return { ok: true, mailSent: true, message: 'Đã ký điện tử Mẫu CT01 và gửi hồ sơ thành công!' };
+        }
+        if (fn === 'apiStudentManageSavedSignature') {
+          mockSyncColKToColE();
+          const s = db.students[0];
+          const c12 = padCccd12Client(s.Cccd);
+          const p = args[1] || {};
+          if (p.action === 'CLEAR') {
+            delete db.savedSignatures[c12];
+            return { ok: true, savedSignature: { hasSaved: false, dataUrl: '', updatedAt: '' }, message: 'Đã xóa chữ ký lưu trữ của bạn.' };
+          }
+          const ts = nowStr();
+          db.savedSignatures[c12] = { Cccd: c12, StudentId: s.StudentId, FullName: s.FullName, SignatureDataUrl: p.signatureBase64, SavedSource: 'STUDENT_VAULT', UpdatedAt: ts };
+          return { ok: true, savedSignature: { hasSaved: true, dataUrl: p.signatureBase64, updatedAt: ts }, message: 'Đã lưu chữ ký mẫu cá nhân để sử dụng cho các đợt về sau!' };
+        }
+        if (fn === 'apiStudentRecallSubmission') {
+          const r = db.registrations.find(x => x.RegId === args[1]);
+          r.Status = 'THU_HOI';
+          return { ok: true, message: 'Đã thu hồi hồ sơ để ký lại.' };
+        }
+        if (fn === 'apiStudentUpdateContact') {
+          db.students[0].Phone = args[1]; db.students[0].Email = args[2];
+          return { ok: true, message: 'Đã cập nhật SĐT & Email.' };
+        }
+        function mockSyncColKToColE() {
+          let rowsWithColK = 0, updatedColE = 0, rowsWithColE12 = 0;
+          db.students.forEach(st => {
+            const rawK = st.ColK_RawCccd !== undefined && st.ColK_RawCccd !== '' ? String(st.ColK_RawCccd) : '';
+            const curE = String(st.Cccd || '');
+            let nextE = curE;
+            if (rawK.replace(/\D/g, '') !== '') {
+              rowsWithColK++;
+              nextE = padCccd12Client(rawK);
+            } else if (curE.replace(/\D/g, '') !== '') {
+              nextE = padCccd12Client(curE);
+            }
+            if (nextE !== curE) {
+              st.Cccd = nextE;
+              updatedColE++;
+            }
+            if (String(st.Cccd || '').length === 12) rowsWithColE12++;
+          });
+          return { ok: true, totalRows: db.students.length, rowsWithColK, rowsWithColE12, updatedColE, newAccounts: 0 };
+        }
+        if (fn === 'apiSyncStudentsCccdColKToColE') {
+          const stats = mockSyncColKToColE();
+          return {
+            ok: true,
+            stats,
+            students: db.students,
+            message: `Đã đồng bộ Cột K → Cột E (tịnh tiến cùng 1 hàng, chuẩn đủ 12 số): ${stats.rowsWithColK} dòng từ Cột K, cập nhật ${stats.updatedColE} ô Cột E (${stats.rowsWithColE12} sinh viên đạt chuẩn 12 chữ số).`
+          };
+        }
+        function enrichMockStudents() {
+          return db.students.map(s => {
+            const c12 = padCccd12Client(s.Cccd);
+            const sv = db.savedSignatures[c12] || null;
+            return Object.assign({}, s, {
+              Cccd: c12,
+              HasSavedSignature: Boolean(sv && sv.SignatureDataUrl),
+              SavedSignatureDataUrl: sv ? sv.SignatureDataUrl : '',
+              SavedSignatureAt: sv ? sv.UpdatedAt : ''
+            });
+          });
+        }
+        if (fn === 'apiGetStudents') {
+          const cccdSync = mockSyncColKToColE();
+          return { ok: true, students: enrichMockStudents(), cccdSync };
+        }
+        if (fn === 'apiSyncSavedSignatures') {
+          let newly = 0;
+          db.registrations.forEach(r => {
+            const c12 = padCccd12Client(r.Cccd);
+            if (r.SignatureDataUrl && !db.savedSignatures[c12]) {
+              db.savedSignatures[c12] = { Cccd: c12, StudentId: r.StudentId, FullName: r.FullName, SignatureDataUrl: r.SignatureDataUrl, SavedSource: 'HISTORY', UpdatedAt: nowStr() };
+              newly++;
+            }
+          });
+          const total = Object.keys(db.savedSignatures).length;
+          return { ok: true, newlySynced: newly, totalSaved: total, students: enrichMockStudents(), message: `Đã đồng bộ kho chữ ký lưu trữ! Hiện có ${total} chữ ký sinh viên sẵn sàng tái sử dụng.` };
+        }
+        if (fn === 'apiAdminSaveStudentSignatureTemplate') {
+          const p = args[1] || {};
+          const c12 = padCccd12Client(p.cccd);
+          if (p.action === 'CLEAR') {
+            delete db.savedSignatures[c12];
+            return { ok: true, students: enrichMockStudents(), message: 'Đã xóa chữ ký lưu của sinh viên.' };
+          }
+          db.savedSignatures[c12] = { Cccd: c12, StudentId: p.studentId, FullName: p.fullName, SignatureDataUrl: p.signatureBase64, SavedSource: 'ADMIN_TEMPLATE', UpdatedAt: nowStr() };
+          return { ok: true, students: enrichMockStudents(), message: `Đã lưu chữ ký mẫu của sinh viên ${p.fullName} để tái sử dụng về sau!` };
+        }
+        if (fn === 'apiApplySavedSignaturesToRegistrations') {
+          const p = args[1] || {};
+          const ids = p.regIds || [];
+          let applied = 0, missing = 0;
+          db.registrations.forEach(r => {
+            if (!ids.includes(r.RegId)) return;
+            const sv = db.savedSignatures[padCccd12Client(r.Cccd)];
+            if (!sv || !sv.SignatureDataUrl) { missing++; return; }
+            r.SignatureDataUrl = sv.SignatureDataUrl;
+            r.Status = p.nextStatus || 'DU_HO_SO';
+            r.SignedAt = nowStr();
+            r.SubmittedAt = r.SubmittedAt || nowStr();
+            r.StaffNote = `Áp dụng chữ ký đã lưu (${sv.UpdatedAt || ''})`;
+            applied++;
+          });
+          if (applied === 0) throw new Error('Các hồ sơ được chọn chưa có chữ ký lưu sẵn trong kho.');
+          return { ok: true, appliedCount: applied, missingSavedCount: missing, message: `Đã áp dụng chữ ký lưu sẵn cho ${applied} hồ sơ.` };
+        }
+        if (fn === 'apiSaveStudent') {
+          const st = Object.assign({}, args[1], { Cccd: padCccd12Client(args[1].Cccd) });
+          st.ColK_RawCccd = st.Cccd;
+          if (st.StudentId) {
+            const idx = db.students.findIndex(x => x.StudentId === st.StudentId);
+            if (idx > -1) db.students[idx] = st;
+          } else {
+            st.StudentId = 'SV_' + Date.now();
+            db.students.push(st);
+          }
+          return { ok: true, message: `Lưu thông tin sinh viên thành công (CCCD chuẩn 12 số: ${st.Cccd}).` };
+        }
+        if (fn === 'apiDeleteStudent') {
+          db.students = db.students.filter(x => x.StudentId !== args[1]);
+          return { ok: true, message: 'Đã xóa sinh viên.' };
+        }
+        if (fn === 'apiCreateBatch') {
+          const p = args[1];
+          const bId = 'DOT_' + Date.now().toString().slice(-6);
+          const name = p.batchName || 'Đợt đăng ký tạm trú mới';
+          db.batches.push({ BatchId: bId, BatchName: name, CreatedBy: 'admin', CreatedAt: nowStr(), Status: 'OPEN' });
+          const targets = p.mode === 'EXCEL' ? p.excelRows : db.students.filter(s => (p.studentIds || []).includes(s.StudentId));
+          let autoCnt = 0;
+          targets.forEach((s, i) => {
+            const c12 = padCccd12Client(s.Cccd);
+            const sv = p.autoApplySavedSignature ? db.savedSignatures[c12] : null;
+            const useSaved = Boolean(sv && sv.SignatureDataUrl);
+            if (useSaved) autoCnt++;
+            db.registrations.push({
+              RegId: 'HS_' + Date.now().toString().slice(-5) + '_' + i,
+              BatchId: bId, StudentId: s.StudentId || ('SV_NEW_' + i),
+              FullName: s.FullName, Dob: s.Dob, Gender: s.Gender, Cccd: c12, Phone: s.Phone, Email: s.Email,
+              Status: useSaved ? (p.savedSigTargetStatus || 'DU_HO_SO') : 'CHO_KY',
+              SignatureDataUrl: useSaved ? sv.SignatureDataUrl : '',
+              SignedAt: useSaved ? nowStr() : '',
+              SubmittedAt: useSaved ? nowStr() : '',
+              StaffNote: useSaved ? `Tự động áp dụng chữ ký đã lưu (${sv.UpdatedAt})` : '',
+              LastMailType: (!useSaved && p.sendInviteEmail) ? 'INVITE_SIGN' : '',
+              SignToken: 'TOKEN_DEMO_' + Date.now() + '_' + i
+            });
+          });
+          return {
+            ok: true,
+            message: `Đã tạo đợt "${name}" (${targets.length} SV)` +
+              (autoCnt > 0 ? `, tự động gắn chữ ký lưu sẵn cho ${autoCnt} SV` : '') +
+              (p.sendInviteEmail ? '!' : '.')
+          };
+        }
+        if (fn === 'apiExportBatch') {
+          return { ok: true, message: 'Trong môi trường Google Apps Script thật, hệ thống sẽ tạo file Word tổng (.docx) và ZIP PDF trên Google Drive. Tại bản xem trước, bạn có thể bấm "Xem CT01" -> "In / Lưu PDF chuẩn Nghị định 30"!' };
+        }
+        if (fn === 'apiGetUsers') return { ok: true, users: db.users };
+        if (fn === 'apiGetConfig') return { ok: true, config: db.config, savedHeadSignatures: db.savedHeadSignatures };
+        if (fn === 'apiSaveConfig') {
+          const p = args[1];
+          if (p.HEAD_SIGNATURE_BASE64) {
+            db.config.CHU_KY_CHU_HO_DATA_URL = p.HEAD_SIGNATURE_BASE64;
+            db.savedHeadSignatures.unshift({
+              id: 'BQL_' + Date.now(),
+              label: (p.TEN_CHU_HO || 'Đại diện BQL') + ' (Lưu tự động)',
+              tenChuHo: p.TEN_CHU_HO || '',
+              cccdChuHo: p.SO_DDCN_CHU_HO || '',
+              dataUrl: p.HEAD_SIGNATURE_BASE64,
+              savedAt: nowStr()
+            });
+          }
+          if (p.CLEAR_HEAD_SIGNATURE) db.config.CHU_KY_CHU_HO_DATA_URL = '';
+          Object.assign(db.config, p);
+          return { ok: true, config: db.config, savedHeadSignatures: db.savedHeadSignatures, message: 'Đã lưu cấu hình, chữ ký Đại diện BQL (đã lưu kho tái sử dụng) & Email tự động!' };
+        }
+        if (fn === 'apiManageHeadSignatureVault') {
+          const p = args[1] || {};
+          if (p.action === 'SAVE') {
+            db.savedHeadSignatures.unshift({
+              id: 'BQL_' + Date.now(),
+              label: p.label || p.tenChuHo || 'Mẫu chữ ký BQL',
+              tenChuHo: p.tenChuHo || '',
+              cccdChuHo: p.cccdChuHo || '',
+              dataUrl: p.signatureBase64,
+              savedAt: nowStr()
+            });
+            return { ok: true, savedHeadSignatures: db.savedHeadSignatures, message: 'Đã lưu mẫu chữ ký & con dấu Chủ hộ vào kho lưu trữ để sử dụng về sau!' };
+          }
+          if (p.action === 'APPLY') {
+            const found = db.savedHeadSignatures.find(x => x.id === p.id);
+            if (!found) throw new Error('Không tìm thấy mẫu chữ ký.');
+            db.config.CHU_KY_CHU_HO_DATA_URL = found.dataUrl;
+            if (found.tenChuHo) db.config.TEN_CHU_HO = found.tenChuHo;
+            if (found.cccdChuHo) db.config.SO_DDCN_CHU_HO = found.cccdChuHo;
+            return { ok: true, applied: found, config: db.config, savedHeadSignatures: db.savedHeadSignatures, message: `Đã nạp mẫu chữ ký Chủ hộ "${found.label}"!` };
+          }
+          if (p.action === 'DELETE') {
+            db.savedHeadSignatures = db.savedHeadSignatures.filter(x => x.id !== p.id);
+            return { ok: true, savedHeadSignatures: db.savedHeadSignatures, message: 'Đã xóa mẫu chữ ký khỏi kho lưu trữ.' };
+          }
+          return { ok: true, savedHeadSignatures: db.savedHeadSignatures };
+        }
+        if (fn === 'apiGetLogs') return { ok: true, logs: db.logs };
+        if (fn === 'apiGenerateDirectSignLink') {
+          const r = db.registrations.find(x => x.RegId === args[1]) || db.registrations[0];
+          const base = normalizePublicExecUrlClient(db.config.WEB_APP_URL || window.location.href.split('?')[0]);
+          const sep = base.includes('?') ? '&' : '?';
+          return { ok: true, directSignUrl: `${base}${sep}mode=direct_sign&signToken=${encodeURIComponent(r.SignToken)}`, isDevUrl: false };
+        }
+        if (fn === 'apiSyncDashboardData') {
+          const s = db.sessions[args[0]];
+          if (s && s.role === 'STUDENT') {
+            const pRes = await call('apiGetStudentPortal', [args[0]]);
+            pRes.syncedAt = nowStr();
+            return pRes;
+          }
+          const stuRes = await call('apiGetStudents', [args[0]]);
+          const bRes = await call('apiGetBatches', [args[0]]);
+          const rRes = await call('apiGetRegistrations', [args[0], args[1] || {}]);
+          return {
+            ok: true,
+            syncedAt: nowStr(),
+            newAccountsSynced: 0,
+            cccdSync: stuRes.cccdSync,
+            batches: bRes.batches,
+            registrations: rRes.registrations,
+            students: stuRes.students || db.students,
+            quota: { remaining: db.quota },
+            config: db.config
+          };
+        }
+        if (fn === 'apiSyncAllStudentAccounts') return { ok: true, message: 'Đã đồng bộ tài khoản sinh viên.' };
+        return { ok: true, message: 'Thao tác thành công.' };
+      }
+
+      function getFirstToken() { init(); return db.registrations[0].SignToken; }
+      return { call, getFirstToken };
+    })();
+
+    function quickDemoLogin(u, p) {
+      switchLoginAuthMode('PASSWORD');
+      document.getElementById('loginUsername').value = u;
+      document.getElementById('loginPassword').value = p;
+      document.getElementById('loginForm').dispatchEvent(new Event('submit'));
+    }
+
+    function quickDemoDirectSign() {
+      openDirectSignPortalByToken(DemoMockServer.getFirstToken());
+    }
+
+    async function quickDemoGmailOtpLogin() {
+      switchLoginAuthMode('GMAIL_OTP');
+      document.getElementById('otpEmailInput').value = 'chi.nht@gmail.com';
+      await requestStudentOtpCode(false);
+      fillOtpBoxesFromString('686868');
+    }

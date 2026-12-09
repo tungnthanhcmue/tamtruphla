@@ -1,101 +1,244 @@
-:root {
-  --navy-950: #071526;
-  --navy-900: #0b223d;
-  --navy-800: #113560;
-  --brand-600: #1d4ed8;
-  --bg-canvas: #f1f5f9;
-}
+/**
+ * Hệ thống Quản lý & Ký điện tử Phiếu Đăng ký Tạm trú (Mẫu CT01)
+ * Stylesheet chuẩn thể thức Phụ lục I Nghị định 30/2020/NĐ-CP & Giao diện Web App
+ */
 
-* {
-  box-sizing: border-box;
-}
+body { font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background: #f1f5f9; }
+    .checkerboard {
+      background-color: #ffffff;
+      background-image: linear-gradient(45deg, #e2e8f0 25%, transparent 25%),
+        linear-gradient(-45deg, #e2e8f0 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #e2e8f0 75%),
+        linear-gradient(-45deg, transparent 75%, #e2e8f0 75%);
+      background-size: 16px 16px;
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
+    }
 
-body {
-  margin: 0;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, system-ui, sans-serif;
-  background-color: var(--bg-canvas);
-  color: #0f172a;
-  -webkit-font-smoothing: antialiased;
-}
+    /* Chuẩn thể thức văn bản hành chính theo Phụ lục I Nghị định 30/2020/NĐ-CP */
+    .nd30-page {
+      font-family: 'Times New Roman', Times, serif;
+      color: #000000;
+      background: #ffffff;
+      width: 210mm;
+      min-height: 297mm;
+      margin: 0 auto;
+      padding: 20mm 15mm 20mm 30mm; /* Lề trên 20mm, phải 15mm, dưới 20mm, trái 30mm */
+      box-sizing: border-box;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+      line-height: 1.5; /* Dãn cách dòng 1,5 lines cho toàn bộ văn bản */
+      font-size: 13pt;
+    }
+    @media (max-width: 860px) {
+      .nd30-page {
+        width: 100%;
+        min-height: auto;
+        padding: 18px 16px;
+        font-size: 12pt;
+      }
+    }
+    .nd30-quoc-hieu {
+      font-size: 12pt;
+      font-weight: bold;
+      text-transform: uppercase;
+      text-align: center;
+      line-height: 1.5;
+    }
+    .nd30-tieu-ngu-wrap {
+      text-align: center;
+      line-height: 1.5;
+      margin-top: 0;
+    }
+    .nd30-tieu-ngu {
+      display: inline-block;
+      font-size: 13pt;
+      font-weight: bold;
+      line-height: 1.12;
+      border-bottom: 0.75pt solid #000000; /* Đường kẻ ngang nét liền dài đúng bằng dòng chữ Tiêu ngữ, cách dấu nặng ~2pt */
+      padding-bottom: 2px;
+    }
+    .nd30-ten-loai {
+      font-size: 14pt;
+      font-weight: bold;
+      text-transform: uppercase;
+      text-align: center;
+      margin-top: 12px;
+      margin-bottom: 6px;
+    }
+    .cccd-grid { display: inline-flex; border: 1px solid #000; vertical-align: middle; }
+    .cccd-cell {
+      width: 21px; height: 23px; line-height: 21px; text-align: center;
+      border-right: 1px solid #000; font-weight: bold; font-size: 12pt;
+    }
+    .cccd-cell:last-child { border-right: none; }
 
-.hero-gradient {
-  background:
-    radial-gradient(circle at 88% 18%, rgba(56, 189, 248, 0.22), transparent 42%),
-    radial-gradient(circle at 12% 85%, rgba(59, 130, 246, 0.24), transparent 45%),
-    linear-gradient(135deg, #071526 0%, #0d2b4e 52%, #1e40af 100%);
-}
+    /* Khung chữ ký dùng trong các hộp xem trước nhỏ trên giao diện */
+    .sig-box-frame {
+      width: 100%;
+      height: 62px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: visible;
+      padding: 2px;
+      box-sizing: border-box;
+    }
+    .sig-box-frame img {
+      max-width: 132px;
+      max-height: 56px;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      display: block;
+    }
+    /* Khung con dấu & chữ ký Chủ hộ trên Tờ khai CT01 A4: nâng lên 1cm, qua trái thêm 1cm (-18mm), phóng to x1.25 (215x98px) */
+    .ct01-head-sig-wrap {
+      width: 100%;
+      margin-top: 10px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      overflow: visible;
+    }
+    .ct01-head-sig-wrap img {
+      max-width: 215px;
+      max-height: 98px;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      display: block;
+      transform: translateX(-18mm);
+    }
+    /* Khung chữ ký Người kê khai trên Tờ khai CT01 A4: nâng lên 1cm ngay dưới (Ký, ghi rõ họ tên) */
+    .ct01-stu-sig-wrap {
+      width: 100%;
+      margin-top: 6px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      overflow: visible;
+    }
+    .ct01-stu-sig-wrap img {
+      max-width: 132px;
+      max-height: 58px;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      display: block;
+    }
 
-.surface-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 18px;
-  box-shadow: 0 4px 22px -6px rgba(15, 23, 42, 0.06);
-}
+    canvas.sig-pad { touch-action: none; cursor: crosshair; }
+    .nav-btn.active { background: #1e40af; color: #ffffff; }
+    .spinner {
+      border: 3px solid #e2e8f0; border-top: 3px solid #2563eb;
+      border-radius: 50%; width: 22px; height: 22px; animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 
-.kpi-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 16px;
-  box-shadow: 0 2px 12px -4px rgba(15, 23, 42, 0.05);
-  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
-}
+    /* Chế độ in trực tiếp tờ khai 1 trang A4 duy nhất chuẩn lề Phụ lục I Nghị định 30/2020/NĐ-CP */
+    @media print {
+      @page {
+        size: A4 portrait;
+        margin: 0mm;
+      }
+      html, body {
+        width: 210mm !important;
+        height: auto !important;
+        min-height: 0 !important;
+        background: #ffffff !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: visible !important;
+      }
+      /* Ẩn hoàn toàn bằng display:none (thay vì visibility:hidden) để không chiếm chiều cao gây nhảy sang trang 2 */
+      body > *:not(#previewModal) {
+        display: none !important;
+      }
+      #previewModal {
+        display: block !important;
+        position: static !important;
+        inset: auto !important;
+        width: 210mm !important;
+        height: auto !important;
+        min-height: 0 !important;
+        max-height: none !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #ffffff !important;
+        overflow: visible !important;
+      }
+      #previewModal > div {
+        display: block !important;
+        max-width: none !important;
+        max-height: none !important;
+        width: 210mm !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        background: #ffffff !important;
+        overflow: visible !important;
+      }
+      #previewModalHeader, #previewModalFooter {
+        display: none !important;
+      }
+      #ct01PreviewScroll {
+        display: block !important;
+        max-height: none !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #ffffff !important;
+        overflow: visible !important;
+      }
+      #ct01PrintableArea {
+        width: 210mm !important;
+        min-height: 0 !important;
+        max-height: 296mm !important;
+        margin: 0 !important;
+        /* Đúng chuẩn lề Nghị định 30/2020/NĐ-CP: Trên 20mm, Phải 15mm, Dưới 20mm, Trái 30mm */
+        padding: 20mm 15mm 20mm 30mm !important;
+        box-sizing: border-box !important;
+        box-shadow: none !important;
+        line-height: 1.5 !important;
+        font-size: 13pt !important;
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
+        page-break-after: avoid !important;
+        break-after: avoid !important;
+        overflow: visible !important;
+      }
+    }
 
-.kpi-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 12px 24px -8px rgba(15, 23, 42, 0.12);
-  border-color: #cbd5e1;
+/* Ô nhập 6 mã xác thực OTP qua Gmail dành cho Sinh viên */
+.otp-digit-input {
+  width: 44px;
+  height: 52px;
+  text-align: center;
+  font-size: 1.35rem;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  border: 2px solid #cbd5e1;
+  border-radius: 0.75rem;
+  background-color: #f8fafc;
+  color: #1e3a8a;
+  transition: all 0.15s ease;
+  outline: none;
 }
-
-.digital-id-card {
-  background:
-    radial-gradient(circle at 100% 0%, rgba(37, 99, 235, 0.12), transparent 50%),
-    linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-  border: 1.5px solid #cbd5e1;
-  border-radius: 18px;
-  box-shadow: 0 12px 28px -10px rgba(15, 34, 61, 0.16);
-  position: relative;
-  overflow: hidden;
+.otp-digit-input:focus {
+  border-color: #2563eb;
+  background-color: #ffffff;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
+  transform: translateY(-1px);
 }
-
-.hold-alert-pulse {
-  animation: pulseBorder 2s infinite ease-in-out;
+.otp-digit-input.filled {
+  border-color: #059669;
+  background-color: #ecfdf5;
+  color: #065f46;
 }
-
-@keyframes pulseBorder {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.25); }
-  50% { box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.15); }
-}
-
-.custom-scrollbar::-webkit-scrollbar {
-  height: 7px;
-  width: 7px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: #f1f5f9;
-  border-radius: 999px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 999px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
-}
-
-@keyframes fadeSlideUp {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
+@media (max-width: 400px) {
+  .otp-digit-input {
+    width: 38px;
+    height: 46px;
+    font-size: 1.15rem;
   }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
-.animate-enter {
-  animation: fadeSlideUp 0.2s ease-out forwards;
-}

@@ -3,11 +3,8 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
 
-/index.html
-  Cache-Control: public, max-age=0, must-revalidate
+/style.css
+  Cache-Control: public, max-age=300, must-revalidate
 
 /app.js
-  Cache-Control: public, max-age=0, must-revalidate
-
-/style.css
-  Cache-Control: public, max-age=0, must-revalidate
+  Cache-Control: public, max-age=300, must-revalidate

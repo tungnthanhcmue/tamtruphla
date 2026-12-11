@@ -876,7 +876,7 @@ function safeRemoveStorage(key) {
     }
 
     function isAnyModalOpen() {
-      const modalIds = ['signModal', 'emailPreviewModal', 'returnModal', 'previewModal', 'exportModal', 'studentModal', 'userModal', 'pwdModal', 'appDialogModal'];
+      const modalIds = ['signModal', 'emailPreviewModal', 'returnModal', 'previewModal', 'exportModal', 'congVanListModal', 'studentModal', 'userModal', 'pwdModal', 'appDialogModal'];
       return modalIds.some(id => {
         const el = document.getElementById(id);
         return el && !el.classList.contains('hidden');
@@ -2389,6 +2389,13 @@ function safeRemoveStorage(key) {
               ${r.Status !== 'CHO_KY' && r.Status !== 'DA_DANG_KY' ? `
                 <button onclick="openReturnModal('${r.RegId}')" class="px-2 py-1 text-xs bg-amber-100 hover:bg-amber-200 text-amber-900 rounded font-medium">Trả lại</button>
               ` : ''}
+              ${isRegistrationUnsigned(r) ? `
+                <button type="button" onclick="deleteSingleUnsignedReg('${r.RegId}')"
+                  class="px-2 py-1 text-xs bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded font-medium"
+                  title="Xóa hồ sơ chưa ký này khỏi đợt (VD: sinh viên đã chuyển ra khỏi KTX)">
+                  🗑️ Xóa
+                </button>
+              ` : ''}
             </td>
           </tr>
         `;
@@ -3166,6 +3173,11 @@ function safeRemoveStorage(key) {
               title="Mở danh sách lọc riêng các sinh viên chưa ký tên của đợt này">
               🔍 Lọc chưa ký (${b.Stats.choKy + b.Stats.thuHoi + b.Stats.boSung})
             </button>
+            <button type="button" onclick="openCongVanListModal('${b.BatchId}')"
+              class="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white rounded-lg text-xs font-semibold shadow-sm"
+              title="Xuất danh sách tổng thể các hồ sơ của đợt này theo mẫu Word đính kèm Công văn (.docx / .xlsx), ngày hết hạn tạm trú bỏ trống">
+              📋 Xuất DS Công văn (${b.Stats.total})
+            </button>
             <button type="button" onclick="exportUnsignedByBatch('${b.BatchId}', '${esc(b.BatchName)}')"
               class="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold shadow-sm"
               title="Xuất ngay danh sách sinh viên chưa ký tên của đợt này ra file Excel (.xlsx)">
@@ -3629,6 +3641,484 @@ function safeRemoveStorage(key) {
       const foundB = (STATE.batches || []).find(b => b.BatchId === batchVal);
       const slug = makeSafeExcelSlug(foundB ? foundB.BatchName : batchVal) + (statusVal !== 'ALL' ? ('_' + statusVal) : '');
       downloadRegistrationsExcelWorkbook(list, `DanhSach_HoSo_CT01_${slug}`, 'DanhSach_HoSo_CT01');
+    }
+
+    function applyLocalDeletedRegistrations(deletedIds, latestBatches) {
+      const delSet = new Set((deletedIds || []).map(String));
+      STATE.registrations = (STATE.registrations || []).filter(r => !delSet.has(String(r.RegId)));
+      if (Array.isArray(latestBatches)) {
+        applyBatchesToUI(latestBatches);
+      } else {
+        // Tự tính lại thống kê từng đợt ngay trên trình duyệt
+        (STATE.batches || []).forEach(b => {
+          const rs = STATE.registrations.filter(r => r.BatchId === b.BatchId);
+          b.Stats = {
+            total: rs.length,
+            choKy: rs.filter(x => x.Status === 'CHO_KY').length,
+            daGui: rs.filter(x => x.Status === 'DA_GUI').length,
+            thuHoi: rs.filter(x => x.Status === 'THU_HOI').length,
+            boSung: rs.filter(x => x.Status === 'YEU_CAU_BO_SUNG').length,
+            duHoSo: rs.filter(x => x.Status === 'DU_HO_SO').length,
+            daDangKy: rs.filter(x => x.Status === 'DA_DANG_KY').length
+          };
+        });
+        applyBatchesToUI(STATE.batches);
+      }
+      refreshRoomFilterDropdown();
+      renderReviewStats();
+      renderRegistrationsTable();
+    }
+
+    async function deleteSingleUnsignedReg(regId) {
+      const r = (STATE.registrations || []).find(x => x.RegId === regId);
+      if (!r) return;
+      if (!isRegistrationUnsigned(r)) {
+        toast('Chỉ được xóa các hồ sơ chưa ký tên (hồ sơ đã ký được khóa bảo vệ).', 'warn');
+        return;
+      }
+      const roomTxt = resolveRegistrationRoom(r);
+      const ok = await appConfirm(
+        `Xác nhận xóa hồ sơ chưa ký của sinh viên "${r.FullName}" (CCCD: ${r.Cccd}${roomTxt ? ', Phòng ' + roomTxt : ''}) khỏi đợt "${r.BatchName}" do đã chuyển ra khỏi KTX?`,
+        'Xóa hồ sơ chưa ký khỏi đợt'
+      );
+      if (!ok) return;
+
+      try {
+        showLoading('Đang xóa hồ sơ chưa ký & cập nhật sĩ số đợt...');
+        const res = await runGAS('apiDeleteUnsignedRegistrations', STATE.token, {
+          regIds: [regId],
+          reason: 'Sinh viên đã chuyển ra khỏi KTX'
+        });
+        applyLocalDeletedRegistrations(res.deletedRegIds || [regId], res.batches);
+        toast(res.message);
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    async function deleteSelectedUnsignedRegs() {
+      const checkedIds = Array.from(document.querySelectorAll('.reg-chk:checked')).map(c => c.value);
+      if (checkedIds.length === 0) {
+        toast('Vui lòng tick chọn các hồ sơ sinh viên chưa ký cần xóa (VD: các sinh viên đã chuyển ra khỏi KTX).', 'warn');
+        return;
+      }
+      const idSet = new Set(checkedIds);
+      const selectedRegs = (STATE.registrations || []).filter(r => idSet.has(r.RegId));
+      const unsignedRegs = selectedRegs.filter(isRegistrationUnsigned);
+      const signedCount = selectedRegs.length - unsignedRegs.length;
+
+      if (unsignedRegs.length === 0) {
+        toast('Các hồ sơ bạn đang tick chọn đều đã ký hợp lệ nên không thể xóa. Chỉ được xóa hồ sơ chưa ký!', 'warn');
+        return;
+      }
+
+      const warnSigned = signedCount > 0
+        ? ` (Lưu ý: hệ thống sẽ tự động giữ lại ${signedCount} hồ sơ đã ký hợp lệ đang được tick kèm).`
+        : '';
+      const ok = await appConfirm(
+        `Xác nhận xóa ${unsignedRegs.length} hồ sơ chưa ký đã chọn khỏi đợt hồ sơ (do sinh viên đã chuyển ra KTX)? Tổng số sinh viên của đợt sẽ tự động giảm tương ứng.${warnSigned}`,
+        'Xóa hàng loạt hồ sơ chưa ký'
+      );
+      if (!ok) return;
+
+      try {
+        showLoading(`Đang xóa ${unsignedRegs.length} hồ sơ chưa ký & cập nhật sĩ số đợt...`);
+        const res = await runGAS('apiDeleteUnsignedRegistrations', STATE.token, {
+          regIds: unsignedRegs.map(r => r.RegId),
+          reason: 'Sinh viên đã chuyển ra khỏi KTX'
+        });
+        applyLocalDeletedRegistrations(res.deletedRegIds || unsignedRegs.map(r => r.RegId), res.batches);
+        toast(res.message);
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        hideLoading();
+      }
+    }
+
+    // =========================================================================
+    // XUẤT DANH SÁCH TỔNG THỂ HỒ SƠ ĐÍNH KÈM CÔNG VĂN (.DOCX CHUẨN OOXML & .XLSX)
+    // Khớp 100% biểu mẫu: 01_CONG VAN DE NGHI ĐĂNG KÝ TẠM TRÚ TẠM VĂNG CHO SV
+    // Cột 5 ("Thời gian tạm trú" / ngày hết hạn tạm trú) để trống hoàn toàn.
+    // =========================================================================
+    function buildCongVanSubHeaderText() {
+      const num = (document.getElementById('cvDocNumber') ? document.getElementById('cvDocNumber').value : '').trim();
+      const sym = (document.getElementById('cvDocSymbol') ? document.getElementById('cvDocSymbol').value : '/ĐHSP-PHLA').trim() || '/ĐHSP-PHLA';
+      const day = (document.getElementById('cvDocDay') ? document.getElementById('cvDocDay').value : '').trim();
+      const month = (document.getElementById('cvDocMonth') ? document.getElementById('cvDocMonth').value : '').trim();
+      const year = (document.getElementById('cvDocYear') ? document.getElementById('cvDocYear').value : '').trim() || String(new Date().getFullYear());
+
+      const numPart = num ? ` ${num}${sym}` : `       ${sym}`;
+      const dayPart = day ? ` ${day.padStart(2, '0')} ` : '    ';
+      const monthPart = month ? ` ${month.padStart(2, '0')} ` : '     ';
+      return `Đính kèm theo công văn số${numPart} ngày${dayPart}tháng${monthPart}năm ${year}`;
+    }
+
+    function getCongVanTargetRegistrations() {
+      const batchId = document.getElementById('cvBatchSelect') ? document.getElementById('cvBatchSelect').value : 'ALL';
+      const scope = document.getElementById('cvScopeSelect') ? document.getElementById('cvScopeSelect').value : 'ALL_IN_BATCH';
+      let list = (STATE.registrations || []).slice().reverse(); // Theo đúng thứ tự danh sách gốc từ trên xuống dưới
+      if (batchId && batchId !== 'ALL') {
+        list = list.filter(r => r.BatchId === batchId);
+      }
+      if (scope === 'SIGNED_ONLY') {
+        list = list.filter(r => !isRegistrationUnsigned(r));
+      } else if (scope === 'VERIFIED_ONLY') {
+        list = list.filter(r => r.Status === 'DU_HO_SO' || r.Status === 'DA_DANG_KY');
+      }
+      return list;
+    }
+
+    function updateCongVanPreviewSummary() {
+      const subEl = document.getElementById('cvSubHeaderPreview');
+      if (subEl) subEl.textContent = buildCongVanSubHeaderText();
+      const list = getCongVanTargetRegistrations();
+      const cntEl = document.getElementById('cvSummaryCountLine');
+      if (cntEl) cntEl.textContent = `Danh sách tổng cộng có ${list.length} sinh viên đăng ký.`;
+    }
+
+    async function openCongVanListModal(preselectBatchId = '') {
+      if (!STATE.batches || STATE.batches.length === 0) {
+        await loadBatches();
+      }
+      if (!STATE.registrations || STATE.registrations.length === 0) {
+        await loadRegistrations(false);
+      }
+      const sel = document.getElementById('cvBatchSelect');
+      if (sel) {
+        const currentFilterBatch = document.getElementById('filterRegBatch') ? document.getElementById('filterRegBatch').value : 'ALL';
+        sel.innerHTML = (STATE.batches || []).map(b =>
+          `<option value="${esc(b.BatchId)}">${esc(b.BatchName)} (${b.Stats ? b.Stats.total : 0} hồ sơ)</option>`
+        ).join('') + ((STATE.batches || []).length > 1 ? `<option value="ALL">Tất cả các đợt gộp chung (${STATE.registrations.length} hồ sơ)</option>` : '');
+
+        const targetB = preselectBatchId || (currentFilterBatch !== 'ALL' ? currentFilterBatch : ((STATE.batches[0] && STATE.batches[0].BatchId) || 'ALL'));
+        if (Array.from(sel.options).some(o => o.value === targetB)) {
+          sel.value = targetB;
+        }
+      }
+      const yearInput = document.getElementById('cvDocYear');
+      if (yearInput && !yearInput.value) {
+        yearInput.value = String(new Date().getFullYear());
+      }
+      updateCongVanPreviewSummary();
+      openModal('congVanListModal');
+    }
+
+    function xmlEscDocx(s) {
+      return String(s === null || s === undefined ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+    }
+
+    // Bộ đóng gói ZIP chuẩn (Store / CRC32 UTF-8) thuần JavaScript tạo tệp .docx mở trực tiếp trên Microsoft Word
+    const __CRC32_TABLE__ = (() => {
+      const tbl = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) {
+          c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        }
+        tbl[n] = c >>> 0;
+      }
+      return tbl;
+    })();
+
+    function computeCrc32Bytes(u8) {
+      let crc = 0xFFFFFFFF;
+      for (let i = 0; i < u8.length; i++) {
+        crc = (__CRC32_TABLE__[(crc ^ u8[i]) & 0xFF] ^ (crc >>> 8)) >>> 0;
+      }
+      return (crc ^ 0xFFFFFFFF) >>> 0;
+    }
+
+    function packStoredZipArchive(entries) {
+      const enc = new TextEncoder();
+      const localParts = [];
+      const centralParts = [];
+      let offset = 0;
+
+      entries.forEach(ent => {
+        const nameBytes = enc.encode(ent.name);
+        const dataBytes = (ent.data instanceof Uint8Array) ? ent.data : enc.encode(String(ent.data));
+        const crc = computeCrc32Bytes(dataBytes);
+        const size = dataBytes.length;
+
+        const lh = new Uint8Array(30 + nameBytes.length);
+        const lv = new DataView(lh.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
+        lv.setUint16(8, 0, true);      // Store (no compression)
+        lv.setUint16(10, 0, true);
+        lv.setUint16(12, 0x21, true);
+        lv.setUint32(14, crc, true);
+        lv.setUint32(18, size, true);
+        lv.setUint32(22, size, true);
+        lv.setUint16(26, nameBytes.length, true);
+        lv.setUint16(28, 0, true);
+        lh.set(nameBytes, 30);
+
+        localParts.push(lh, dataBytes);
+
+        const ch = new Uint8Array(46 + nameBytes.length);
+        const cv = new DataView(ch.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(8, 0x0800, true);
+        cv.setUint16(10, 0, true);
+        cv.setUint16(12, 0, true);
+        cv.setUint16(14, 0x21, true);
+        cv.setUint32(16, crc, true);
+        cv.setUint32(20, size, true);
+        cv.setUint32(24, size, true);
+        cv.setUint16(28, nameBytes.length, true);
+        cv.setUint16(30, 0, true);
+        cv.setUint16(32, 0, true);
+        cv.setUint16(34, 0, true);
+        cv.setUint16(36, 0, true);
+        cv.setUint32(38, 0, true);
+        cv.setUint32(42, offset, true);
+        ch.set(nameBytes, 46);
+        centralParts.push(ch);
+
+        offset += lh.length + size;
+      });
+
+      const centralSize = centralParts.reduce((s, p) => s + p.length, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(4, 0, true);
+      ev.setUint16(6, 0, true);
+      ev.setUint16(8, entries.length, true);
+      ev.setUint16(10, entries.length, true);
+      ev.setUint32(12, centralSize, true);
+      ev.setUint32(16, offset, true);
+      ev.setUint16(20, 0, true);
+
+      const totalLen = offset + centralSize + 22;
+      const out = new Uint8Array(totalLen);
+      let pos = 0;
+      localParts.forEach(p => { out.set(p, pos); pos += p.length; });
+      centralParts.forEach(p => { out.set(p, pos); pos += p.length; });
+      out.set(eocd, pos);
+      return out;
+    }
+
+    function buildCongVanDocxBytes(records, subHeaderText) {
+      const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>`;
+
+      const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`;
+
+      const docRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+      const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:docDefaults>
+    <w:rPrDefault>
+      <w:rPr>
+        <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="Times New Roman" w:cs="Times New Roman"/>
+        <w:sz w:val="26"/>
+        <w:szCs w:val="26"/>
+        <w:color w:val="000000"/>
+      </w:rPr>
+    </w:rPrDefault>
+    <w:pPrDefault>
+      <w:pPr>
+        <w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>
+      </w:pPr>
+    </w:pPrDefault>
+  </w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+    <w:name w:val="Normal"/>
+    <w:qFormat/>
+    <w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+    <w:rPr>
+      <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="Times New Roman" w:cs="Times New Roman"/>
+      <w:sz w:val="26"/>
+      <w:szCs w:val="26"/>
+      <w:color w:val="000000"/>
+    </w:rPr>
+  </w:style>
+</w:styles>`;
+
+      const rPrNormal = '<w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="Times New Roman" w:cs="Times New Roman"/><w:color w:val="000000"/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr>';
+      const rPrBold = '<w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="Times New Roman" w:cs="Times New Roman"/><w:b/><w:bCs/><w:color w:val="000000"/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr>';
+      const rPrItalic = '<w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="Times New Roman" w:cs="Times New Roman"/><w:i/><w:iCs/><w:color w:val="000000"/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr>';
+
+      const headerCells = [
+        { w: 1776, text: 'Số ĐDCN', ind: '' },
+        { w: 3017, text: 'Họ và tên', ind: '' },
+        { w: 1401, text: 'Ngày sinh', ind: '' },
+        { w: 1099, text: 'Giới Tính', ind: '<w:ind w:left="-67" w:right="-43"/>' },
+        { w: 1774, text: 'Thời gian tạm trú', ind: '' }
+      ].map(col =>
+        `<w:tc><w:tcPr><w:tcW w:w="${col.w}" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>` +
+        `<w:p><w:pPr>${col.ind}<w:jc w:val="center"/></w:pPr><w:r>${rPrBold}<w:t xml:space="preserve">${xmlEscDocx(col.text)}</w:t></w:r></w:p></w:tc>`
+      ).join('');
+
+      const bodyRowsXml = records.map(r => {
+        const cccd12 = padCccd12Client(r.Cccd);
+        const fullName = String(r.FullName || '').trim();
+        const dob = String(r.Dob || '').trim();
+        const gender = String(r.Gender || '').trim();
+        // Cột 5 "Thời gian tạm trú" (ngày hết hạn tạm trú) để trống hoàn toàn theo yêu cầu
+        return `<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="300"/><w:jc w:val="center"/></w:trPr>` +
+          `<w:tc><w:tcPr><w:tcW w:w="1776" w:type="dxa"/><w:noWrap/><w:vAlign w:val="bottom"/></w:tcPr><w:p><w:r>${rPrNormal}<w:t>${xmlEscDocx(cccd12)}</w:t></w:r></w:p></w:tc>` +
+          `<w:tc><w:tcPr><w:tcW w:w="3017" w:type="dxa"/><w:noWrap/><w:vAlign w:val="bottom"/></w:tcPr><w:p><w:r>${rPrNormal}<w:t xml:space="preserve">${xmlEscDocx(fullName)}</w:t></w:r></w:p></w:tc>` +
+          `<w:tc><w:tcPr><w:tcW w:w="1401" w:type="dxa"/><w:noWrap/><w:vAlign w:val="bottom"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r>${rPrNormal}<w:t>${xmlEscDocx(dob)}</w:t></w:r></w:p></w:tc>` +
+          `<w:tc><w:tcPr><w:tcW w:w="1099" w:type="dxa"/><w:noWrap/><w:vAlign w:val="bottom"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r>${rPrNormal}<w:t>${xmlEscDocx(gender)}</w:t></w:r></w:p></w:tc>` +
+          `<w:tc><w:tcPr><w:tcW w:w="1774" w:type="dxa"/><w:noWrap/><w:vAlign w:val="bottom"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr></w:p></w:tc>` +
+          `</w:tr>`;
+      }).join('');
+
+      const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r>${rPrBold}<w:t>DANH SÁCH ĐĂNG KÝ TẠM TRÚ</w:t></w:r></w:p>
+    <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r>${rPrBold}<w:t>tại Trường Đại học Sư phạm Thành phố Hồ Chí Minh Phân hiệu Long An</w:t></w:r></w:p>
+    <w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r>${rPrItalic}<w:t xml:space="preserve">${xmlEscDocx(subHeaderText)}</w:t></w:r></w:p>
+    <w:p><w:pPr><w:jc w:val="center"/></w:pPr></w:p>
+    <w:tbl>
+      <w:tblPr>
+        <w:tblW w:w="9067" w:type="dxa"/>
+        <w:jc w:val="center"/>
+        <w:tblBorders>
+          <w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:insideV w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+        </w:tblBorders>
+        <w:tblCellMar>
+          <w:top w:w="0" w:type="dxa"/>
+          <w:left w:w="108" w:type="dxa"/>
+          <w:bottom w:w="0" w:type="dxa"/>
+          <w:right w:w="108" w:type="dxa"/>
+        </w:tblCellMar>
+      </w:tblPr>
+      <w:tblGrid>
+        <w:gridCol w:w="1776"/>
+        <w:gridCol w:w="3017"/>
+        <w:gridCol w:w="1401"/>
+        <w:gridCol w:w="1099"/>
+        <w:gridCol w:w="1774"/>
+      </w:tblGrid>
+      <w:tr><w:trPr><w:tblHeader/><w:trHeight w:val="300"/><w:jc w:val="center"/></w:trPr>${headerCells}</w:tr>
+      ${bodyRowsXml}
+    </w:tbl>
+    <w:p/>
+    <w:p><w:r>${rPrNormal}<w:t xml:space="preserve">Danh sách tổng cộng có ${records.length} sinh viên đăng ký.</w:t></w:r></w:p>
+    <w:sectPr>
+      <w:pgSz w:w="11907" w:h="16840" w:code="9"/>
+      <w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1418" w:header="720" w:footer="720" w:gutter="0"/>
+    </w:sectPr>
+  </w:body>
+</w:document>`;
+
+      return packStoredZipArchive([
+        { name: '[Content_Types].xml', data: contentTypesXml },
+        { name: '_rels/.rels', data: rootRelsXml },
+        { name: 'word/_rels/document.xml.rels', data: docRelsXml },
+        { name: 'word/styles.xml', data: stylesXml },
+        { name: 'word/document.xml', data: documentXml }
+      ]);
+    }
+
+    function executeExportCongVanList(format = 'DOCX') {
+      const list = getCongVanTargetRegistrations();
+      if (list.length === 0) {
+        toast('Không có hồ sơ nào trong phạm vi đã chọn để xuất danh sách.', 'warn');
+        return;
+      }
+
+      const batchId = document.getElementById('cvBatchSelect') ? document.getElementById('cvBatchSelect').value : 'ALL';
+      const batchObj = (STATE.batches || []).find(b => b.BatchId === batchId);
+      const batchSlug = makeSafeExcelSlug(batchObj ? batchObj.BatchName : batchId);
+      const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const subHeaderText = buildCongVanSubHeaderText();
+
+      if (format === 'XLSX') {
+        const aoa = [
+          ['DANH SÁCH ĐĂNG KÝ TẠM TRÚ'],
+          ['tại Trường Đại học Sư phạm Thành phố Hồ Chí Minh Phân hiệu Long An'],
+          [subHeaderText],
+          [],
+          ['Số ĐDCN', 'Họ và tên', 'Ngày sinh', 'Giới Tính', 'Thời gian tạm trú']
+        ];
+        list.forEach(r => {
+          aoa.push([
+            padCccd12Client(r.Cccd),
+            String(r.FullName || '').trim(),
+            String(r.Dob || '').trim(),
+            String(r.Gender || '').trim(),
+            '' // Ngày hết hạn tạm trú bỏ trống
+          ]);
+        });
+        aoa.push([]);
+        aoa.push([`Danh sách tổng cộng có ${list.length} sinh viên đăng ký.`]);
+
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        // Ép cột Số ĐDCN (cột A, từ dòng 6) là Text '@' để không mất số 0 ở đầu
+        for (let idx = 0; idx < list.length; idx++) {
+          const cellAddr = XLSX.utils.encode_cell({ r: 5 + idx, c: 0 });
+          if (ws[cellAddr]) {
+            ws[cellAddr].t = 's';
+            ws[cellAddr].v = String(ws[cellAddr].v);
+            ws[cellAddr].z = '@';
+          }
+        }
+        ws['!cols'] = [{ wch: 18 }, { wch: 28 }, { wch: 14 }, { wch: 11 }, { wch: 18 }];
+        ws['!merges'] = [
+          { s: { r: 0, c: 0 }, e: { r: 0, c: 4 } },
+          { s: { r: 1, c: 0 }, e: { r: 1, c: 4 } },
+          { s: { r: 2, c: 0 }, e: { r: 2, c: 4 } }
+        ];
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'DanhSach_TamTru');
+        const xlsxName = `DanhSach_DangKy_TamTru_${batchSlug}_${dateTag}.xlsx`;
+        XLSX.writeFile(wb, xlsxName);
+        closeModal('congVanListModal');
+        toast(`📊 Đã xuất danh sách tổng thể (${list.length} SV, bỏ trống ngày hết hạn) ra Excel "${xlsxName}"!`);
+        return;
+      }
+
+      const docxBytes = buildCongVanDocxBytes(list, subHeaderText);
+      const blob = new Blob([docxBytes], {
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      });
+      const url = URL.createObjectURL(blob);
+      const docxName = `DanhSach_DangKy_TamTru_${batchSlug}_${dateTag}.docx`;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = docxName;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 400);
+      closeModal('congVanListModal');
+      toast(`📄 Đã xuất danh sách tổng thể (${list.length} SV, bỏ trống Thời gian tạm trú) ra Word "${docxName}"!`);
     }
 
     async function jumpToBatchUnsigned(batchId) {
@@ -4588,6 +5078,34 @@ function safeRemoveStorage(key) {
         if (fn === 'apiDeleteStudent') {
           db.students = db.students.filter(x => x.StudentId !== args[1]);
           return { ok: true, message: 'Đã xóa sinh viên.' };
+        }
+        if (fn === 'apiDeleteUnsignedRegistrations') {
+          const p = args[1] || {};
+          const ids = new Set((p.regIds || []).map(String));
+          const deletedRegIds = [];
+          let skippedSignedCount = 0;
+          db.registrations = db.registrations.filter(r => {
+            if (!ids.has(String(r.RegId))) return true;
+            const isUnsigned = !r.SignatureDataUrl || ['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(r.Status);
+            if (!isUnsigned) {
+              skippedSignedCount++;
+              return true;
+            }
+            deletedRegIds.push(r.RegId);
+            return false;
+          });
+          if (deletedRegIds.length === 0) {
+            throw new Error('Chỉ được phép xóa các hồ sơ chưa ký tên.');
+          }
+          const bRes = await call('apiGetBatches', [args[0]]);
+          return {
+            ok: true,
+            deletedCount: deletedRegIds.length,
+            deletedRegIds,
+            skippedSignedCount,
+            batches: bRes.batches,
+            message: `Đã xóa ${deletedRegIds.length} hồ sơ chưa ký khỏi đợt (Sinh viên đã chuyển ra khỏi KTX) và cập nhật lại sĩ số đợt!`
+          };
         }
         if (fn === 'apiCreateBatch') {
           const p = args[1];

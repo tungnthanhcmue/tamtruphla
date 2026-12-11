@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Hệ thống Quản lý & Ký điện tử Phiếu Đăng ký Tạm trú CT01 (Chuẩn Nghị định 30)</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <link rel="stylesheet" href="./style.css" />
 </head>
@@ -493,6 +493,16 @@
             </button>
             </div>
             <div class="flex flex-wrap items-center gap-2">
+              <button type="button" id="btnDeleteSelectedUnsigned" onclick="deleteSelectedUnsignedRegs()"
+                class="px-3 py-2 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs sm:text-sm font-semibold rounded-lg"
+                title="Xóa các hồ sơ chưa ký đã tick chọn khỏi đợt hồ sơ (VD: sinh viên đã chuyển ra khỏi KTX)">
+                🗑️ Xóa HS chưa ký (đã chọn)
+              </button>
+              <button type="button" id="btnOpenCongVanExportReview" onclick="openCongVanListModal()"
+                class="px-3.5 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs sm:text-sm font-semibold rounded-lg shadow-sm"
+                title="Xuất danh sách tổng thể các hồ sơ theo mẫu đính kèm Công văn đăng ký tạm trú (.docx / .xlsx), ngày hết hạn tạm trú bỏ trống">
+                📋 Xuất DS Công văn (.docx)
+              </button>
               <button type="button" id="btnExportUnsignedExcel" onclick="exportUnsignedRegistrationsExcel()"
                 class="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold rounded-lg shadow-sm"
                 title="Xuất danh sách sinh viên chưa ký tên (kèm thống kê theo Phòng KTX và link ký trực tiếp) ra tệp Excel (.xlsx)">
@@ -1402,6 +1412,88 @@
     </div>
   </div>
 
+
+  <!-- ==================== MODAL: XUẤT DANH SÁCH TỔNG THỂ THEO MẪU ĐÍNH KÈM CÔNG VĂN ==================== -->
+  <div id="congVanListModal" class="hidden fixed inset-0 bg-slate-900/60 z-40 flex items-center justify-center p-3 overflow-y-auto">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg my-4 overflow-hidden">
+      <div class="bg-blue-900 text-white px-5 py-3.5 flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-sm sm:text-base">📋 Xuất Danh sách Đăng ký Tạm trú (Theo mẫu đính kèm Công văn)</h3>
+          <div class="text-[11px] text-blue-200 mt-0.5">Chuẩn 5 cột: Số ĐDCN • Họ và tên • Ngày sinh • Giới Tính • Thời gian tạm trú (bỏ trống)</div>
+        </div>
+        <button type="button" onclick="closeModal('congVanListModal')" class="text-white/80 hover:text-white text-xl leading-none">&times;</button>
+      </div>
+
+      <div class="p-5 space-y-4 text-sm">
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">1. Chọn đợt hồ sơ cần xuất danh sách tổng thể</label>
+          <select id="cvBatchSelect" onchange="updateCongVanPreviewSummary()" class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-sm font-medium"></select>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">2. Phạm vi hồ sơ đưa vào danh sách</label>
+          <select id="cvScopeSelect" onchange="updateCongVanPreviewSummary()" class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-sm">
+            <option value="ALL_IN_BATCH">Toàn bộ hồ sơ hiện có trong đợt (đã loại trừ các hồ sơ chuyển ra KTX đã xóa)</option>
+            <option value="SIGNED_ONLY">Chỉ các hồ sơ đã ký (Đã ký gửi / Kiểm tra xong / Đăng ký xong)</option>
+            <option value="VERIFIED_ONLY">Chỉ các hồ sơ đã Kiểm tra xong / Đăng ký xong</option>
+          </select>
+        </div>
+
+        <div class="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+          <div class="text-xs font-semibold text-slate-700">3. Thông tin dòng tiêu đề đính kèm Công văn (để trống số/ngày/tháng nếu điền sau)</div>
+          <div class="grid grid-cols-12 gap-2 text-xs">
+            <div class="col-span-5">
+              <label class="block text-slate-500 mb-1">Số công văn</label>
+              <input id="cvDocNumber" type="text" placeholder="Để trống = chừa cách" oninput="updateCongVanPreviewSummary()"
+                class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white" />
+            </div>
+            <div class="col-span-7">
+              <label class="block text-slate-500 mb-1">Ký hiệu cơ quan</label>
+              <input id="cvDocSymbol" type="text" value="/ĐHSP-PHLA" oninput="updateCongVanPreviewSummary()"
+                class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-medium" />
+            </div>
+            <div class="col-span-4">
+              <label class="block text-slate-500 mb-1">Ngày</label>
+              <input id="cvDocDay" type="text" maxlength="2" placeholder="Trống" oninput="updateCongVanPreviewSummary()"
+                class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-center" />
+            </div>
+            <div class="col-span-4">
+              <label class="block text-slate-500 mb-1">Tháng</label>
+              <input id="cvDocMonth" type="text" maxlength="2" placeholder="Trống" oninput="updateCongVanPreviewSummary()"
+                class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-center" />
+            </div>
+            <div class="col-span-4">
+              <label class="block text-slate-500 mb-1">Năm</label>
+              <input id="cvDocYear" type="text" maxlength="4" value="2026" oninput="updateCongVanPreviewSummary()"
+                class="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-center font-medium" />
+            </div>
+          </div>
+          <div class="text-[11px] text-slate-600 italic bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-center" id="cvSubHeaderPreview">
+            Đính kèm theo công văn số       /ĐHSP-PHLA ngày    tháng     năm 2026
+          </div>
+        </div>
+
+        <div class="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs text-blue-950 flex items-center justify-between gap-2">
+          <div>
+            <div class="font-bold" id="cvSummaryCountLine">Danh sách tổng cộng có 0 sinh viên đăng ký.</div>
+            <div class="text-blue-800 mt-0.5">• Cột <b>Thời gian tạm trú</b> (ngày hết hạn tạm trú): <b>Đang để trống</b> đúng theo mẫu yêu cầu.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="px-5 py-3.5 bg-slate-50 border-t flex flex-wrap items-center justify-end gap-2">
+        <button type="button" onclick="closeModal('congVanListModal')" class="px-3.5 py-2 text-xs bg-white border border-slate-300 rounded-lg font-medium">Đóng</button>
+        <button type="button" onclick="executeExportCongVanList('XLSX')"
+          class="px-3.5 py-2 text-xs bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold shadow-sm">
+          📊 Tải Excel 5 cột (.xlsx)
+        </button>
+        <button type="button" onclick="executeExportCongVanList('DOCX')"
+          class="px-4 py-2 text-xs bg-blue-700 hover:bg-blue-800 text-white rounded-lg font-bold shadow-sm">
+          📄 Tải File Word chuẩn mẫu (.docx)
+        </button>
+      </div>
+    </div>
+  </div>
 
   <!-- ===== MODAL HỘP THOẠI XÁC NHẬN / NHẬP LIỆU NỘI TRANG ===== -->
   <div id="appDialogModal" class="fixed inset-0 z-[80] hidden items-center justify-center bg-slate-900/60 p-4 no-print">

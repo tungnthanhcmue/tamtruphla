@@ -911,9 +911,7 @@ function safeRemoveStorage(key) {
       if (!silent) showLoading('Đang đồng bộ dữ liệu mới nhất...');
 
       try {
-        const batchFilter = document.getElementById('filterRegBatch') ? document.getElementById('filterRegBatch').value : 'ALL';
-        const statusFilter = document.getElementById('filterRegStatus') ? document.getElementById('filterRegStatus').value : 'ALL';
-        const res = await runGAS('apiSyncDashboardData', STATE.token, { batchId: batchFilter, status: statusFilter });
+        const res = await runGAS('apiSyncDashboardData', STATE.token, { batchId: 'ALL', status: 'ALL' });
 
         if (res && res.ok) {
           STATE.config = res.config || STATE.config;
@@ -1060,6 +1058,7 @@ function safeRemoveStorage(key) {
         if (tabId === 'review' && Array.isArray(boot.batches) && Array.isArray(boot.registrations)) {
           applyBatchesToUI(boot.batches);
           STATE.registrations = boot.registrations;
+          refreshRoomFilterDropdown();
           renderReviewStats();
           renderRegistrationsTable();
           loadMailQuota();
@@ -1767,16 +1766,66 @@ function safeRemoveStorage(key) {
       openModal('signModal');
     }
 
-    function getFilteredRegistrationsForReview() {
-      const qEl = document.getElementById('filterRegSearch');
-      const q = qEl ? qEl.value.trim().toLowerCase() : '';
-      return (STATE.registrations || []).filter(r =>
-        !q ||
-        r.FullName.toLowerCase().includes(q) ||
-        r.Cccd.includes(q) ||
-        (r.Phone || '').includes(q) ||
-        (r.Email || '').toLowerCase().includes(q)
+    function isRegistrationUnsigned(r) {
+      if (!r) return false;
+      const hasSig = Boolean(r.HasSignature || r.SignatureDataUrl);
+      return !hasSig || ['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(r.Status);
+    }
+
+    function resolveRegistrationRoom(r) {
+      if (!r) return '';
+      if (r.Room) return String(r.Room).trim();
+      const stu = (STATE.students || []).find(s =>
+        (r.StudentId && s.StudentId === r.StudentId) ||
+        (r.Cccd && padCccd12Client(s.Cccd) === padCccd12Client(r.Cccd))
       );
+      return stu && stu.Room ? String(stu.Room).trim() : '';
+    }
+
+    function getRegistrationsInSelectedBatch() {
+      const batchEl = document.getElementById('filterRegBatch');
+      const batchId = batchEl ? batchEl.value : 'ALL';
+      return (STATE.registrations || []).filter(r => !batchId || batchId === 'ALL' || r.BatchId === batchId);
+    }
+
+    function getFilteredRegistrationsForReview(overrideOpts = null) {
+      const opts = overrideOpts || {};
+      const batchId = opts.batchId !== undefined ? opts.batchId : (document.getElementById('filterRegBatch') ? document.getElementById('filterRegBatch').value : 'ALL');
+      const status = opts.status !== undefined ? opts.status : (document.getElementById('filterRegStatus') ? document.getElementById('filterRegStatus').value : 'ALL');
+      const room = opts.room !== undefined ? opts.room : (document.getElementById('filterRegRoom') ? document.getElementById('filterRegRoom').value : 'ALL');
+      const qEl = document.getElementById('filterRegSearch');
+      const q = opts.q !== undefined ? String(opts.q).trim().toLowerCase() : (qEl ? qEl.value.trim().toLowerCase() : '');
+
+      return (STATE.registrations || []).filter(r => {
+        if (batchId && batchId !== 'ALL' && r.BatchId !== batchId) return false;
+        if (status && status !== 'ALL') {
+          if (status === 'UNSIGNED_ALL') {
+            if (!isRegistrationUnsigned(r)) return false;
+          } else if (status === 'SIGNED_ALL') {
+            if (isRegistrationUnsigned(r)) return false;
+          } else if (r.Status !== status) {
+            return false;
+          }
+        }
+        const rRoom = resolveRegistrationRoom(r);
+        if (room && room !== 'ALL') {
+          if (room === '__NO_ROOM__') {
+            if (rRoom !== '') return false;
+          } else if (rRoom.toLowerCase() !== room.toLowerCase()) {
+            return false;
+          }
+        }
+        if (q) {
+          const hit =
+            (r.FullName || '').toLowerCase().includes(q) ||
+            (r.Cccd || '').includes(q) ||
+            (r.Phone || '').includes(q) ||
+            (r.Email || '').toLowerCase().includes(q) ||
+            rRoom.toLowerCase().includes(q);
+          if (!hit) return false;
+        }
+        return true;
+      });
     }
 
     function openAdminProxySignFirstUnsigned() {
@@ -2152,13 +2201,84 @@ function safeRemoveStorage(key) {
       } catch (e) {}
     }
 
+    function refreshRoomFilterDropdown() {
+      const roomSel = document.getElementById('filterRegRoom');
+      if (!roomSel) return;
+      const curVal = roomSel.value || 'ALL';
+      const batchRegs = getRegistrationsInSelectedBatch();
+      const roomSet = new Set();
+      let hasNoRoom = false;
+      batchRegs.forEach(r => {
+        const rm = resolveRegistrationRoom(r);
+        if (rm) roomSet.add(rm);
+        else hasNoRoom = true;
+      });
+      const sortedRooms = Array.from(roomSet).sort((a, b) => a.localeCompare(b, 'vi', { numeric: true }));
+      roomSel.innerHTML = `<option value="ALL">Tất cả phòng KTX</option>` +
+        sortedRooms.map(rm => `<option value="${esc(rm)}">Phòng ${esc(rm)}</option>`).join('') +
+        (hasNoRoom ? `<option value="__NO_ROOM__">Chưa xếp phòng</option>` : '');
+      if (curVal === 'ALL' || curVal === '__NO_ROOM__' || sortedRooms.includes(curVal)) {
+        roomSel.value = curVal;
+      } else {
+        roomSel.value = 'ALL';
+      }
+    }
+
+    function handleRegBatchFilterChange() {
+      refreshRoomFilterDropdown();
+      renderReviewStats();
+      renderRegistrationsTable();
+    }
+
+    function handleRegStatusFilterChange() {
+      renderReviewStats();
+      renderRegistrationsTable();
+    }
+
+    function toggleQuickUnsignedFilter() {
+      const statusSel = document.getElementById('filterRegStatus');
+      if (!statusSel) return;
+      statusSel.value = statusSel.value === 'UNSIGNED_ALL' ? 'ALL' : 'UNSIGNED_ALL';
+      renderReviewStats();
+      renderRegistrationsTable();
+    }
+
+    function filterByStatCard(targetStatus) {
+      const statusSel = document.getElementById('filterRegStatus');
+      if (!statusSel) return;
+      statusSel.value = (statusSel.value === targetStatus && targetStatus !== 'ALL') ? 'ALL' : targetStatus;
+      renderReviewStats();
+      renderRegistrationsTable();
+    }
+
+    function updateUnsignedActionBadges() {
+      const unsignedInScope = getFilteredRegistrationsForReview({ status: 'UNSIGNED_ALL' });
+      const cnt = unsignedInScope.length;
+      const statusSel = document.getElementById('filterRegStatus');
+      const isUnsignedMode = statusSel && statusSel.value === 'UNSIGNED_ALL';
+
+      const quickBtn = document.getElementById('btnQuickFilterUnsigned');
+      if (quickBtn) {
+        quickBtn.textContent = isUnsignedMode
+          ? `✕ Đang lọc SV chưa ký (${cnt}) — Bấm hiện tất cả`
+          : `🔍 Lọc SV chưa ký (${cnt})`;
+        quickBtn.className = isUnsignedMode
+          ? 'px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white border border-amber-700 text-xs sm:text-sm font-semibold rounded-lg shadow-sm transition'
+          : 'px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs sm:text-sm font-semibold rounded-lg transition';
+      }
+
+      const expBtn = document.getElementById('btnExportUnsignedExcel');
+      if (expBtn) {
+        expBtn.textContent = `📥 Xuất Excel SV chưa ký (${cnt})`;
+      }
+    }
+
     async function loadRegistrations(silent = false) {
       try {
         if (!silent) showLoading('Đang tải danh sách hồ sơ...');
-        const batchId = document.getElementById('filterRegBatch').value;
-        const status = document.getElementById('filterRegStatus').value;
-        const res = await runGAS('apiGetRegistrations', STATE.token, { batchId, status });
+        const res = await runGAS('apiGetRegistrations', STATE.token, { batchId: 'ALL', status: 'ALL' });
         STATE.registrations = res.registrations || [];
+        refreshRoomFilterDropdown();
         renderReviewStats();
         renderRegistrationsTable();
       } catch (err) {
@@ -2169,42 +2289,43 @@ function safeRemoveStorage(key) {
     }
 
     function renderReviewStats() {
-      const list = STATE.registrations;
+      const list = getRegistrationsInSelectedBatch();
       const total = list.length;
-      const choKy = list.filter(r => r.Status === 'CHO_KY' || r.Status === 'THU_HOI').length;
+      const chuaKyAll = list.filter(isRegistrationUnsigned).length;
       const daGui = list.filter(r => r.Status === 'DA_GUI').length;
       const duHoSo = list.filter(r => r.Status === 'DU_HO_SO').length;
       const daDangKy = list.filter(r => r.Status === 'DA_DANG_KY').length;
       const boSung = list.filter(r => r.Status === 'YEU_CAU_BO_SUNG').length;
+      const curStatus = document.getElementById('filterRegStatus') ? document.getElementById('filterRegStatus').value : 'ALL';
 
       document.getElementById('reviewStats').innerHTML = [
-        { label: 'Tổng hồ sơ', val: total, cls: 'border-slate-200 text-slate-900' },
-        { label: 'Chờ SV ký', val: choKy, cls: 'border-amber-200 text-amber-700' },
-        { label: 'Đã ký - Chờ KT', val: daGui, cls: 'border-blue-200 text-blue-700' },
-        { label: 'Đã kiểm tra xong', val: duHoSo, cls: 'border-sky-200 text-sky-700' },
-        { label: 'Đã đăng ký xong', val: daDangKy, cls: 'border-emerald-200 text-emerald-700' },
-        { label: 'Trả lại / Ký lại', val: boSung, cls: 'border-red-200 text-red-700' }
+        { key: 'ALL', label: 'Tổng hồ sơ', val: total, cls: 'border-slate-200 text-slate-900', ring: 'ring-slate-400' },
+        { key: 'UNSIGNED_ALL', label: 'Chưa ký / Chờ ký', val: chuaKyAll, cls: 'border-amber-300 text-amber-700', ring: 'ring-amber-500' },
+        { key: 'DA_GUI', label: 'Đã ký - Chờ KT', val: daGui, cls: 'border-blue-200 text-blue-700', ring: 'ring-blue-500' },
+        { key: 'DU_HO_SO', label: 'Đã kiểm tra xong', val: duHoSo, cls: 'border-sky-200 text-sky-700', ring: 'ring-sky-500' },
+        { key: 'DA_DANG_KY', label: 'Đã đăng ký xong', val: daDangKy, cls: 'border-emerald-200 text-emerald-700', ring: 'ring-emerald-500' },
+        { key: 'YEU_CAU_BO_SUNG', label: 'Trả lại / Ký lại', val: boSung, cls: 'border-red-200 text-red-700', ring: 'ring-red-500' }
       ].map(s => `
-        <div class="bg-white rounded-xl border ${s.cls} p-3 shadow-sm">
-          <div class="text-xs text-slate-500">${s.label}</div>
+        <div onclick="filterByStatCard('${s.key}')" title="Bấm để lọc nhanh: ${s.label}"
+          class="bg-white rounded-xl border ${s.cls} p-3 shadow-sm cursor-pointer hover:bg-slate-50 transition ${curStatus === s.key ? ('ring-2 ' + s.ring) : ''}">
+          <div class="text-xs text-slate-500 flex items-center justify-between">
+            <span>${s.label}</span>
+            ${curStatus === s.key ? '<span class="text-[10px] font-bold uppercase">● Đang lọc</span>' : ''}
+          </div>
           <div class="text-xl sm:text-2xl font-bold mt-0.5">${s.val}</div>
         </div>
       `).join('');
     }
 
     function renderRegistrationsTable() {
-      const q = document.getElementById('filterRegSearch').value.trim().toLowerCase();
-      const filtered = STATE.registrations.filter(r =>
-        !q ||
-        r.FullName.toLowerCase().includes(q) ||
-        r.Cccd.includes(q) ||
-        r.Phone.includes(q) ||
-        (r.Email || '').toLowerCase().includes(q)
-      );
+      updateUnsignedActionBadges();
+      const filtered = getFilteredRegistrationsForReview();
+      const chkAll = document.getElementById('chkAllRegs');
+      if (chkAll) chkAll.checked = false;
 
       const tbody = document.getElementById('regTableBody');
       if (filtered.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400">Không có hồ sơ nào phù hợp.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="p-8 text-center text-slate-400">Không có hồ sơ nào phù hợp với bộ lọc hiện tại.</td></tr>`;
         return;
       }
 
@@ -2212,6 +2333,7 @@ function safeRemoveStorage(key) {
         const meta = STATUS_META[r.Status] || { label: r.Status, cls: 'bg-slate-100' };
         const mailLabel = MAIL_TYPE_LABELS[r.LastMailType] || '';
         const canSendInvite = r.Status !== 'DU_HO_SO' && r.Status !== 'DA_DANG_KY';
+        const roomLabel = resolveRegistrationRoom(r);
 
         return `
           <tr class="hover:bg-slate-50">
@@ -2219,7 +2341,7 @@ function safeRemoveStorage(key) {
             <td class="p-2.5">
               <div class="font-semibold text-slate-900">${esc(r.FullName)}</div>
               <div class="text-xs font-mono text-blue-800">${esc(r.Cccd)}</div>
-              <div class="text-[11px] text-slate-400">${esc(r.Dob)} • ${esc(r.Gender)}</div>
+              <div class="text-[11px] text-slate-400">${esc(r.Dob)} • ${esc(r.Gender)}${roomLabel ? ` • <span class="text-slate-600 font-semibold">Phòng ${esc(roomLabel)}</span>` : ''}</div>
             </td>
             <td class="p-2.5 text-xs text-slate-600">
               <div>${r.Email ? `<span class="font-medium text-slate-800">${esc(r.Email)}</span>` : '<span class="text-red-500 italic">Chưa có Email</span>'}</div>
@@ -3039,6 +3161,16 @@ function safeRemoveStorage(key) {
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
+            <button type="button" onclick="jumpToBatchUnsigned('${b.BatchId}')"
+              class="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg text-xs font-semibold"
+              title="Mở danh sách lọc riêng các sinh viên chưa ký tên của đợt này">
+              🔍 Lọc chưa ký (${b.Stats.choKy + b.Stats.thuHoi + b.Stats.boSung})
+            </button>
+            <button type="button" onclick="exportUnsignedByBatch('${b.BatchId}', '${esc(b.BatchName)}')"
+              class="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold shadow-sm"
+              title="Xuất ngay danh sách sinh viên chưa ký tên của đợt này ra file Excel (.xlsx)">
+              📥 Xuất Excel chưa ký (${b.Stats.choKy + b.Stats.thuHoi + b.Stats.boSung})
+            </button>
             <button onclick="sendInviteMailForBatch('${b.BatchId}', '${esc(b.BatchName)}')" class="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 rounded-lg text-xs font-semibold">
               Gửi mail mời ký (SV chưa ký)
             </button>
@@ -3179,16 +3311,33 @@ function safeRemoveStorage(key) {
       }
     }
 
+    function getFilteredMasterStudents() {
+      const q = (document.getElementById('stuSearchInput') ? document.getElementById('stuSearchInput').value : '').trim().toLowerCase();
+      const sigMode = document.getElementById('filterStuSigMode') ? document.getElementById('filterStuSigMode').value : 'ALL';
+      return (STATE.students || []).filter(s => {
+        const hasSig = Boolean(s.HasSavedSignature || s.SavedSignatureDataUrl);
+        if (sigMode === 'NO_SIG' && hasSig) return false;
+        if (sigMode === 'HAS_SIG' && !hasSig) return false;
+        if (q) {
+          const hit =
+            (s.FullName || '').toLowerCase().includes(q) ||
+            (s.Cccd || '').includes(q) ||
+            (s.Phone || '').includes(q) ||
+            (s.Email || '').toLowerCase().includes(q) ||
+            (s.Room || '').toLowerCase().includes(q);
+          if (!hit) return false;
+        }
+        return true;
+      });
+    }
+
     function renderStudentsTable() {
-      const q = document.getElementById('stuSearchInput').value.trim().toLowerCase();
-      const filtered = STATE.students.filter(s =>
-        !q ||
-        s.FullName.toLowerCase().includes(q) ||
-        s.Cccd.includes(q) ||
-        s.Phone.includes(q) ||
-        (s.Email || '').toLowerCase().includes(q) ||
-        (s.Room || '').toLowerCase().includes(q)
-      );
+      const filtered = getFilteredMasterStudents();
+      const totalUnsignedStu = (STATE.students || []).filter(s => !s.HasSavedSignature && !s.SavedSignatureDataUrl).length;
+      const badge = document.getElementById('stuTotalBadge');
+      if (badge) {
+        badge.textContent = `${filtered.length}/${STATE.students.length} SV (chưa lưu CK: ${totalUnsignedStu})`;
+      }
       const isAdmin = STATE.user.role === 'ADMIN';
       const tbody = document.getElementById('studentsTableBody');
       if (filtered.length === 0) {
@@ -3340,19 +3489,234 @@ function safeRemoveStorage(key) {
       XLSX.writeFile(wb, 'Mau_DanhSach_SinhVien_TamTru_CT01.xlsx');
     }
 
+    function enforceExcelTextColumns(ws, textColIndices) {
+      if (!ws || !ws['!ref']) return;
+      const range = XLSX.utils.decode_range(ws['!ref']);
+      for (let r = range.s.r + 1; r <= range.e.r; r++) {
+        textColIndices.forEach(c => {
+          const addr = XLSX.utils.encode_cell({ r, c });
+          if (ws[addr] && ws[addr].v !== undefined && ws[addr].v !== null) {
+            ws[addr].t = 's';
+            ws[addr].v = String(ws[addr].v);
+            ws[addr].z = '@';
+          }
+        });
+      }
+    }
+
+    function makeSafeExcelSlug(text) {
+      return String(text || '')
+        .normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D')
+        .replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 42) || 'TatCaDot';
+    }
+
+    function downloadRegistrationsExcelWorkbook(records, filePrefix, sheetTitle) {
+      if (!records || records.length === 0) {
+        toast('Không có sinh viên nào trong danh sách cần xuất Excel.', 'warn');
+        return;
+      }
+
+      // Sắp xếp theo Phòng KTX -> Họ và tên để BQL KTX tiện gửi nhắc nhở theo từng phòng
+      const sorted = records.slice().sort((a, b) => {
+        const rmA = resolveRegistrationRoom(a) || 'ZZZZ';
+        const rmB = resolveRegistrationRoom(b) || 'ZZZZ';
+        const cmpRm = rmA.localeCompare(rmB, 'vi', { numeric: true });
+        if (cmpRm !== 0) return cmpRm;
+        return String(a.FullName || '').localeCompare(String(b.FullName || ''), 'vi');
+      });
+
+      const detailRows = sorted.map((r, idx) => {
+        const meta = STATUS_META[r.Status] || { label: r.Status || 'Chờ ký' };
+        const mailStatus = MAIL_TYPE_LABELS[r.LastMailType] || (r.InviteSentAt ? 'Đã gửi mail mời ký' : 'Chưa gửi mail');
+        return {
+          'STT': idx + 1,
+          'Phòng KTX': resolveRegistrationRoom(r) || 'Chưa xếp phòng',
+          'Họ và tên': r.FullName || '',
+          'Ngày sinh': r.Dob || '',
+          'Giới tính': r.Gender || '',
+          'Số định danh cá nhân (CCCD)': padCccd12Client(r.Cccd),
+          'Số điện thoại': String(r.Phone || ''),
+          'Email sinh viên': r.Email || '',
+          'Trạng thái chữ ký': isRegistrationUnsigned(r) ? ('Chưa ký (' + meta.label + ')') : ('Đã ký (' + meta.label + ')'),
+          'Trạng thái gửi Mail': mailStatus,
+          'Thời gian mời ký': r.InviteSentAt || '',
+          'Đợt hồ sơ': r.BatchName || r.BatchId || '',
+          'Mã hồ sơ': r.RegId || '',
+          'Ghi chú': r.StaffNote || '',
+          'Link ký trực tiếp (gửi Zalo/SMS)': r.DirectSignUrl || ''
+        };
+      });
+
+      const wsDetail = XLSX.utils.json_to_sheet(detailRows);
+      // Ép cột CCCD (index 5) và SĐT (index 6) luôn là Text '@' để Excel tuyệt đối không cắt mất số 0 ở đầu
+      enforceExcelTextColumns(wsDetail, [5, 6]);
+      wsDetail['!cols'] = [
+        { wch: 6 },  { wch: 13 }, { wch: 26 }, { wch: 13 }, { wch: 10 },
+        { wch: 24 }, { wch: 15 }, { wch: 28 }, { wch: 28 }, { wch: 22 },
+        { wch: 20 }, { wch: 34 }, { wch: 18 }, { wch: 26 }, { wch: 48 }
+      ];
+
+      // Sheet 2: Thống kê gom nhóm theo Phòng KTX
+      const byRoom = {};
+      sorted.forEach(r => {
+        const rm = resolveRegistrationRoom(r) || 'Chưa xếp phòng';
+        if (!byRoom[rm]) byRoom[rm] = [];
+        byRoom[rm].push(r);
+      });
+      const roomSummaryRows = Object.keys(byRoom).map((rm, idx) => ({
+        'STT': idx + 1,
+        'Phòng KTX': rm,
+        'Số lượng SV': byRoom[rm].length,
+        'Danh sách sinh viên': byRoom[rm].map(x => `${x.FullName}${x.Phone ? ' (' + x.Phone + ')' : ''}`).join(', ')
+      }));
+      roomSummaryRows.push({
+        'STT': '',
+        'Phòng KTX': 'TỔNG CỘNG',
+        'Số lượng SV': sorted.length,
+        'Danh sách sinh viên': ''
+      });
+      const wsRoom = XLSX.utils.json_to_sheet(roomSummaryRows);
+      wsRoom['!cols'] = [{ wch: 6 }, { wch: 18 }, { wch: 14 }, { wch: 80 }];
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, wsDetail, sheetTitle || 'SV_ChuaKy_CT01');
+      XLSX.utils.book_append_sheet(wb, wsRoom, 'ThongKe_TheoPhong');
+
+      const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const fileName = `${filePrefix}_${dateTag}.xlsx`;
+      XLSX.writeFile(wb, fileName);
+      toast(`📊 Đã xuất ${sorted.length} sinh viên ra tệp Excel "${fileName}"!`);
+    }
+
+    function exportUnsignedRegistrationsExcel() {
+      const checkedIds = Array.from(document.querySelectorAll('.reg-chk:checked')).map(c => c.value);
+      let list = [];
+      let scopeSlug = 'TatCaDot';
+
+      const batchSel = document.getElementById('filterRegBatch');
+      if (batchSel && batchSel.value && batchSel.value !== 'ALL') {
+        const foundB = (STATE.batches || []).find(b => b.BatchId === batchSel.value);
+        scopeSlug = makeSafeExcelSlug(foundB ? foundB.BatchName : batchSel.value);
+      }
+
+      if (checkedIds.length > 0) {
+        const idSet = new Set(checkedIds);
+        list = (STATE.registrations || []).filter(r => idSet.has(r.RegId) && isRegistrationUnsigned(r));
+        if (list.length === 0) {
+          toast('Các dòng bạn đang tick chọn đều đã ký tên. Bỏ tick chọn để xuất toàn bộ SV chưa ký theo bộ lọc.', 'warn');
+          return;
+        }
+        scopeSlug += '_DaChon';
+      } else {
+        list = getFilteredRegistrationsForReview({ status: 'UNSIGNED_ALL' });
+      }
+
+      if (list.length === 0) {
+        toast('Tuyệt vời! Không còn sinh viên nào chưa ký tên trong phạm vi đang chọn.', 'warn');
+        return;
+      }
+      downloadRegistrationsExcelWorkbook(list, `DanhSach_SV_ChuaKy_CT01_${scopeSlug}`, 'SV_ChuaKy_CT01');
+    }
+
+    function exportCurrentFilteredRegistrationsExcel() {
+      const list = getFilteredRegistrationsForReview();
+      if (list.length === 0) {
+        toast('Danh sách đang lọc hiện không có hồ sơ nào để xuất Excel.', 'warn');
+        return;
+      }
+      const statusVal = document.getElementById('filterRegStatus') ? document.getElementById('filterRegStatus').value : 'ALL';
+      const batchVal = document.getElementById('filterRegBatch') ? document.getElementById('filterRegBatch').value : 'ALL';
+      const foundB = (STATE.batches || []).find(b => b.BatchId === batchVal);
+      const slug = makeSafeExcelSlug(foundB ? foundB.BatchName : batchVal) + (statusVal !== 'ALL' ? ('_' + statusVal) : '');
+      downloadRegistrationsExcelWorkbook(list, `DanhSach_HoSo_CT01_${slug}`, 'DanhSach_HoSo_CT01');
+    }
+
+    async function jumpToBatchUnsigned(batchId) {
+      switchTab('review');
+      if (!STATE.registrations || STATE.registrations.length === 0) {
+        await loadRegistrations(false);
+      }
+      const batchSel = document.getElementById('filterRegBatch');
+      const statusSel = document.getElementById('filterRegStatus');
+      const roomSel = document.getElementById('filterRegRoom');
+      if (batchSel) batchSel.value = batchId;
+      refreshRoomFilterDropdown();
+      if (roomSel) roomSel.value = 'ALL';
+      if (statusSel) statusSel.value = 'UNSIGNED_ALL';
+      renderReviewStats();
+      renderRegistrationsTable();
+    }
+
+    async function exportUnsignedByBatch(batchId, batchName) {
+      if (!STATE.registrations || STATE.registrations.length === 0) {
+        await loadRegistrations(false);
+      }
+      const list = (STATE.registrations || []).filter(r => r.BatchId === batchId && isRegistrationUnsigned(r));
+      if (list.length === 0) {
+        toast(`Tất cả sinh viên trong đợt "${batchName}" đều đã có chữ ký!`, 'warn');
+        return;
+      }
+      downloadRegistrationsExcelWorkbook(list, `DanhSach_SV_ChuaKy_CT01_${makeSafeExcelSlug(batchName || batchId)}`, 'SV_ChuaKy_CT01');
+    }
+
+    function exportUnsignedMasterStudentsExcel() {
+      const unsignedStudents = getFilteredMasterStudents().filter(s => !s.HasSavedSignature && !s.SavedSignatureDataUrl);
+      if (unsignedStudents.length === 0) {
+        toast('Không có sinh viên nào chưa lưu chữ ký trong danh sách hiện tại.', 'warn');
+        return;
+      }
+      const sorted = unsignedStudents.slice().sort((a, b) => {
+        const rmA = String(a.Room || 'ZZZZ');
+        const rmB = String(b.Room || 'ZZZZ');
+        const cmp = rmA.localeCompare(rmB, 'vi', { numeric: true });
+        return cmp !== 0 ? cmp : String(a.FullName || '').localeCompare(String(b.FullName || ''), 'vi');
+      });
+      const data = sorted.map((s, idx) => ({
+        'STT': idx + 1,
+        'Phòng KTX': s.Room || 'Chưa xếp phòng',
+        'Họ và tên': s.FullName || '',
+        'Ngày sinh': s.Dob || '',
+        'Giới tính': s.Gender || '',
+        'Số định danh cá nhân (CCCD)': padCccd12Client(s.Cccd),
+        'Số điện thoại': String(s.Phone || ''),
+        'Email': s.Email || '',
+        'Trạng thái chữ ký': 'Chưa ký / Chưa lưu chữ ký',
+        'Ghi chú': s.Note || ''
+      }));
+      const ws = XLSX.utils.json_to_sheet(data);
+      enforceExcelTextColumns(ws, [5, 6]);
+      ws['!cols'] = [
+        { wch: 6 }, { wch: 14 }, { wch: 26 }, { wch: 13 }, { wch: 10 },
+        { wch: 24 }, { wch: 15 }, { wch: 28 }, { wch: 24 }, { wch: 24 }
+      ];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'SV_ChuaCoChuKy');
+      const dateTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const fname = `Data_SV_ChuaKy_KTX_LongAn_${dateTag}.xlsx`;
+      XLSX.writeFile(wb, fname);
+      toast(`📊 Đã xuất ${sorted.length} sinh viên chưa có chữ ký ra tệp "${fname}"!`);
+    }
+
     function exportStudentsExcel() {
-      const data = STATE.students.map((s, idx) => ({
+      const sourceList = getFilteredMasterStudents();
+      const data = sourceList.map((s, idx) => ({
         'STT': idx + 1,
         'Họ và tên': s.FullName,
         'Ngày sinh': s.Dob,
         'Giới tính': s.Gender,
-        'Số định danh cá nhân': s.Cccd,
-        'Số điện thoại': s.Phone,
+        'Số định danh cá nhân': padCccd12Client(s.Cccd),
+        'Số điện thoại': String(s.Phone || ''),
         'Email': s.Email,
         'Phòng': s.Room,
+        'Chữ ký lưu': (s.HasSavedSignature || s.SavedSignatureDataUrl) ? 'Đã lưu' : 'Chưa ký',
         'Ghi chú': s.Note
       }));
       const ws = XLSX.utils.json_to_sheet(data);
+      enforceExcelTextColumns(ws, [4, 5]);
+      ws['!cols'] = [
+        { wch: 6 }, { wch: 26 }, { wch: 13 }, { wch: 10 }, { wch: 22 },
+        { wch: 15 }, { wch: 28 }, { wch: 12 }, { wch: 14 }, { wch: 24 }
+      ];
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'DataSinhVien');
       XLSX.writeFile(wb, 'Data_SinhVien_KTX_LongAn.xlsx');
@@ -3931,15 +4295,25 @@ function safeRemoveStorage(key) {
           const f = args[1] || {};
           let rs = db.registrations.slice();
           if (f.batchId && f.batchId !== 'ALL') rs = rs.filter(x => x.BatchId === f.batchId);
-          if (f.status && f.status !== 'ALL') rs = rs.filter(x => x.Status === f.status);
+          if (f.status && f.status !== 'ALL') {
+            if (f.status === 'UNSIGNED_ALL') {
+              rs = rs.filter(x => !x.SignatureDataUrl || ['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(x.Status));
+            } else if (f.status === 'SIGNED_ALL') {
+              rs = rs.filter(x => Boolean(x.SignatureDataUrl) && !['CHO_KY', 'THU_HOI', 'YEU_CAU_BO_SUNG'].includes(x.Status));
+            } else {
+              rs = rs.filter(x => x.Status === f.status);
+            }
+          }
           return {
             ok: true,
             registrations: rs.map(r => {
               const b = db.batches.find(x => x.BatchId === r.BatchId) || {};
+              const st = db.students.find(s => s.StudentId === r.StudentId || padCccd12Client(s.Cccd) === padCccd12Client(r.Cccd)) || {};
               const base = db.config.WEB_APP_URL || window.location.href.split('?')[0];
               const sep = base.includes('?') ? '&' : '?';
               const sv = db.savedSignatures[padCccd12Client(r.Cccd)] || null;
               return Object.assign({}, r, {
+                Room: r.Room || st.Room || '',
                 BatchName: b.BatchName || r.BatchId,
                 HasSignature: Boolean(r.SignatureDataUrl),
                 HasSavedSignature: Boolean(sv && sv.SignatureDataUrl),

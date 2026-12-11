@@ -436,22 +436,32 @@
         <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4 space-y-4">
           <div class="flex flex-wrap items-center gap-3 justify-between">
             <div class="flex flex-wrap items-center gap-2">
-              <select id="filterRegBatch" onchange="loadRegistrations()" class="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
+              <select id="filterRegBatch" onchange="handleRegBatchFilterChange()" class="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
                 <option value="ALL">Tất cả đợt hồ sơ</option>
               </select>
-              <select id="filterRegStatus" onchange="loadRegistrations()" class="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
+              <select id="filterRegStatus" onchange="handleRegStatusFilterChange()" class="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
                 <option value="ALL">Tất cả trạng thái</option>
+                <option value="UNSIGNED_ALL">⚠️ Tất cả SV chưa ký tên (Chờ ký / Thu hồi / Ký lại)</option>
                 <option value="CHO_KY">Chờ sinh viên ký</option>
+                <option value="THU_HOI">Sinh viên đã thu hồi</option>
+                <option value="YEU_CAU_BO_SUNG">Trả hồ sơ / Yêu cầu ký lại</option>
+                <option value="SIGNED_ALL">✓ Tất cả SV đã có chữ ký</option>
                 <option value="DA_GUI">Đã ký gửi - Chờ kiểm tra</option>
                 <option value="DU_HO_SO">Đã kiểm tra xong (Đủ hồ sơ)</option>
                 <option value="DA_DANG_KY">Đã đăng ký xong</option>
-                <option value="THU_HOI">Sinh viên đã thu hồi</option>
-                <option value="YEU_CAU_BO_SUNG">Trả hồ sơ / Yêu cầu ký lại</option>
               </select>
-              <input id="filterRegSearch" oninput="renderRegistrationsTable()" type="text" placeholder="Tìm họ tên, CCCD, email, SĐT..."
-                class="px-3 py-2 border border-slate-300 rounded-lg text-sm w-60" />
+              <select id="filterRegRoom" onchange="renderRegistrationsTable()" class="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
+                <option value="ALL">Tất cả phòng KTX</option>
+              </select>
+              <input id="filterRegSearch" oninput="renderRegistrationsTable()" type="text" placeholder="Tìm họ tên, CCCD, phòng, email, SĐT..."
+                class="px-3 py-2 border border-slate-300 rounded-lg text-sm w-56" />
+              <button type="button" id="btnQuickFilterUnsigned" onclick="toggleQuickUnsignedFilter()"
+                class="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs sm:text-sm font-semibold rounded-lg transition"
+                title="Bấm để lọc nhanh toàn bộ sinh viên chưa ký tên hoặc đang chờ ký lại">
+                🔍 Lọc SV chưa ký (0)
+              </button>
             </div>
-            <div class="flex items-center gap-2 text-xs text-slate-500">
+            <div class="flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <span id="mailQuotaBadge" class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 font-medium"></span>
               <button onclick="syncAllDataNow(false)" class="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs sm:text-sm font-semibold rounded-lg">
                 ↻ Đồng bộ ngay
@@ -459,8 +469,9 @@
             </div>
           </div>
 
-          <!-- Thanh công cụ thao tác hàng loạt (Admin Ký thay, Gửi mail mời ký 2 ô, Tích Kiểm tra xong, Tích Đăng ký xong) -->
-          <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+          <!-- Thanh công cụ thao tác hàng loạt & Xuất Excel SV chưa ký -->
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <div class="flex flex-wrap items-center gap-2">
             <button id="btnToolbarAdminSignNext" onclick="openAdminProxySignFirstUnsigned()"
               class="hidden px-3.5 py-2 bg-violet-600 hover:bg-violet-700 text-white text-xs sm:text-sm font-semibold rounded-lg shadow-sm"
               title="Mở ngay hộp thoại Admin ký thay cho hồ sơ đã tick chọn hoặc hồ sơ chưa ký đầu tiên">
@@ -480,6 +491,19 @@
             <button onclick="batchVerifySelected('DA_DANG_KY')" class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold rounded-lg">
               Xác nhận ĐĂNG KÝ XONG + Báo mail
             </button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" id="btnExportUnsignedExcel" onclick="exportUnsignedRegistrationsExcel()"
+                class="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold rounded-lg shadow-sm"
+                title="Xuất danh sách sinh viên chưa ký tên (kèm thống kê theo Phòng KTX và link ký trực tiếp) ra tệp Excel (.xlsx)">
+                📥 Xuất Excel SV chưa ký (0)
+              </button>
+              <button type="button" id="btnExportFilteredRegsExcel" onclick="exportCurrentFilteredRegistrationsExcel()"
+                class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs sm:text-sm font-medium rounded-lg"
+                title="Xuất toàn bộ danh sách hồ sơ đang hiển thị theo bộ lọc hiện tại ra Excel (.xlsx)">
+                📊 Xuất Excel DS đang lọc
+              </button>
+            </div>
           </div>
 
           <div class="overflow-x-auto">
@@ -665,7 +689,12 @@
           <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div class="flex flex-wrap items-center gap-2">
               <input id="stuSearchInput" oninput="renderStudentsTable()" type="text" placeholder="Tìm họ tên, CCCD, email, SĐT, phòng..."
-                class="px-3 py-2 border border-slate-300 rounded-lg text-sm w-64" />
+                class="px-3 py-2 border border-slate-300 rounded-lg text-sm w-60" />
+              <select id="filterStuSigMode" onchange="renderStudentsTable()" class="px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white">
+                <option value="ALL">Tất cả chữ ký lưu</option>
+                <option value="NO_SIG">⚠️ Chưa ký / Chưa có chữ ký lưu</option>
+                <option value="HAS_SIG">✓ Đã có chữ ký lưu</option>
+              </select>
               <span id="stuTotalBadge" class="text-xs font-semibold bg-slate-100 text-slate-700 px-2.5 py-1.5 rounded-lg">0 sinh viên</span>
             </div>
             <div id="stuAdminActions" class="flex flex-wrap items-center gap-2">
@@ -678,6 +707,9 @@
               </label>
               <button onclick="downloadExcelTemplate()" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium">
                 File Excel mẫu
+              </button>
+              <button type="button" onclick="exportUnsignedMasterStudentsExcel()" class="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg text-xs font-semibold" title="Xuất danh sách sinh viên trong Data chưa ký / chưa có chữ ký lưu ra Excel (.xlsx)">
+                📥 Xuất Excel SV chưa ký
               </button>
               <button onclick="exportStudentsExcel()" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium">
                 Xuất Excel
